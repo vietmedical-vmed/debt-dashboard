@@ -714,7 +714,7 @@ Deno.serve(async (req) => {
   const session = await verifyToken(body?.token, secret);
   if (!session) return json({ ok: false, error: "unauthorized" }, 401);
 
-  const db = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
+  const db = createClient(Deno.env.get("SUPABASE_URL") ?? "", (Deno.env.get("SERVICE_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")) ?? "");
   try {
     const out = await handle(db, session, String(body.action || ""), body.payload || {});
     return json({ ok: true, ...out });

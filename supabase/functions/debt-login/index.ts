@@ -69,7 +69,7 @@ Deno.serve(async (req) => {
   const newPassword = body?.newPassword;
   if (!username || !password) return json({ ok: false, error: "missing_credentials" }, 400);
 
-  const admin = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
+  const admin = createClient(Deno.env.get("SUPABASE_URL") ?? "", (Deno.env.get("SERVICE_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")) ?? "");
 
   const { data: user, error } = await admin
     .schema("shared").from("users")
