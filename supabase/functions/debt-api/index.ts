@@ -12,6 +12,8 @@
 //   product_manager  : xem theo ngành hàng (users.bu: chcs/thnk/cttm, "all" = tất cả)
 //   ps (và role khác): xem KH của mình — dm_ps.ps = users.scope (hoặc username), hoặc dm_ps.ten_ps = họ tên.
 //                      Từ 2026-12-07 sửa được giải trình của mọi đơn vị có KH của mình (cùng đơn vị với area manager).
+// Đơn vị giải trình: kỳ × KH × ngành × nhóm. Trước TACH_SALE_TU nhóm = area manager phụ trách ("am:"), từ kỳ đó
+// mỗi sale 1 đơn vị riêng ("nv:"), area manager sửa được đơn vị của các sale mình phụ trách.
 // sale_map (màn Quản trị) bổ sung: gắn tay tài khoản cho tên NV không có trong dm_ps; chỉ định người duyệt riêng.
 
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -224,6 +226,8 @@ const dateOrNull = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}
 // Phải khớp NHOM_GIAI_TRINH + A1_BAT_BUOC_TU trong dashboard/assets/js/config.js.
 const NHOM_GT_GOC = ["A2", "A3", "A4"];
 const A1_BAT_BUOC_TU = "2026-11";
+// Từ kỳ này mỗi sale 1 đơn vị giải trình riêng, kể cả KH có nhiều sale (quyết định 2026-12-07).
+const TACH_SALE_TU = "2026-11";
 const nhomGt = (ky: string) => (ky >= A1_BAT_BUOC_TU ? ["A1", ...NHOM_GT_GOC] : NHOM_GT_GOC);
 // Hóa đơn hiện trong popup giải trình: A1–A4 (A1 bắt buộc hay không tùy kỳ).
 const HD_GT = ["A1", "A2", "A3", "A4"];
@@ -331,8 +335,10 @@ async function aliasByName(db: SupabaseClient, names: string[]) {
 // ─── Đơn vị giải trình: kỳ × KH × ngành hàng × nhóm giải trình (người phụ trách) ───
 const pairKey = (ma: unknown, nganh: unknown) => String(ma ?? "") + "\u0001" + String(nganh ?? "");
 const unitKey = (ma: unknown, nganh: unknown, nhom: unknown) => pairKey(ma, nganh) + "\u0001" + String(nhom ?? "");
-// Nhóm giải trình của 1 sale: "am:<username>" nếu có area manager phụ trách, không thì "nv:<tên sale>".
-function nhomOf(cov: Map<string, string[]>, nv: unknown) {
+// Nhóm giải trình của 1 sale: từ kỳ TACH_SALE_TU luôn "nv:<tên sale>"; trước đó "am:<username>" nếu có
+// area manager phụ trách, không thì "nv:<tên sale>".
+function nhomOf(cov: Map<string, string[]>, nv: unknown, ky: string) {
+  if (ky >= TACH_SALE_TU) return "nv:" + normName(nv);
   const a = cov.get(normName(nv));
   return a && a.length ? "am:" + [...a].sort()[0] : "nv:" + normName(nv);
 }
@@ -342,7 +348,8 @@ function canEditNhom(p: Perm, me: string, nhom: string, mine = false) {
   if (p.role === "admin" || p.role === "manager") return true;
   if (mine) return true;
   if (nhom.startsWith("am:")) return p.role === "area_manager" && !AM_EXCLUDE.has(me) && nhom.slice(3) === me;
-  if (nhom.startsWith("nv:")) return p.selfNv.has(nhom.slice(3));
+  if (nhom.startsWith("nv:")) return p.selfNv.has(nhom.slice(3))
+    || (p.role === "area_manager" && !AM_EXCLUDE.has(me) && p.amNv.has(nhom.slice(3)));
   return false;
 }
 async function pairRows(db: SupabaseClient, importId: string, ky: string, ma: string, nganh: string, cols: string, onlyHdGt: boolean) {
@@ -407,8 +414,8 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         hv[i] = { ...r, ten_kh_goc: r.ten_kh, ten_kh: (id && alias.get(id)) || aliasName.get(normName(r.ten_kh)) || r.ten_kh };
       }
       // Gắn nhóm giải trình (người phụ trách) cho từng dòng công nợ / thu tiền.
-      for (let i = 0; i < agg.length; i++) agg[i] = { ...agg[i], nhom_gt: nhomOf(cov, agg[i].ten_nv) };
-      for (let i = 0; i < tt.length; i++) tt[i] = { ...tt[i], nhom_gt: nhomOf(cov, tt[i].ten_nv) };
+      for (let i = 0; i < agg.length; i++) agg[i] = { ...agg[i], nhom_gt: nhomOf(cov, agg[i].ten_nv, agg[i].ky) };
+      for (let i = 0; i < tt.length; i++) tt[i] = { ...tt[i], nhom_gt: nhomOf(cov, tt[i].ten_nv, tt[i].ky) };
       // Mỗi người chỉ thấy dòng của sale trong phạm vi mình (area manager không thấy số / tên sale team khác).
       const aggV = agg.filter((r) => canSee(perm, r));
       const uk = (r: any) => unitKey(r.ma_kh, r.nganh_hang, r.nhom_gt);
@@ -438,7 +445,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         && Math.abs((qhFull.get(uk(r)) ?? 0) - Number(r.du_no_qua_han)) > Math.max(10e6, 0.1 * Math.abs(Number(r.du_no_qua_han)))));
       // Tên hiển thị của nhóm: họ tên area manager, hoặc tên sale.
       const amName = new Map(ams.map((u) => [u.username, u.ho_va_ten || u.username]));
-      const nvName = new Map(agg.map((r) => [nhomOf(cov, r.ten_nv), r.ten_nv]));
+      const nvName = new Map(agg.map((r) => [nhomOf(cov, r.ten_nv, r.ky), r.ten_nv]));
       const nhomLabel: Record<string, string> = {};
       for (const nhom of new Set(unitNhom.values())) {
         nhomLabel[nhom] = nhom.startsWith("am:") ? (amName.get(nhom.slice(3)) ?? nhom.slice(3)) : (nvName.get(nhom) ?? nhom.slice(3));
@@ -473,7 +480,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       if (!meta?.import_id) throw new HttpError("not_found", 404);
       const rows = (await pairRows(db, meta.import_id, ky, ma, nganh,
         "ten_nv, so_hd, ngay_hd, ngay_den_han, so_ngay_qua_han, nhom_no, nganh_hang, bu, gia_tri_hd, da_thanh_toan, con_no, so_hop_dong, bbbg, hop_dong_ban, khong_chung_tu, ghi_chu, note", true))
-        .filter((r) => nhomOf(cov, r.ten_nv) === nhom);
+        .filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom);
       const visible = perm.all ? rows : rows.filter((r) => canSee(perm, r));
       const full = visible.length === rows.length;
       if (!visible.length) throw new HttpError("forbidden", 403);
@@ -496,7 +503,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       if (!meta?.import_id) throw new HttpError("not_found", 404);
       if (meta.khoa) throw new HttpError("ky_da_khoa");
       const all = (await pairRows(db, meta.import_id, ky, ma, nganh, "ten_nv, nhom_no, con_no, ten_kh, so_ngay_qua_han, so_hd, ngay_hd, ngay_den_han", false))
-        .filter((r) => nhomOf(cov, r.ten_nv) === nhom);
+        .filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom);
       if (!all.length) throw new HttpError("not_found", 404);
       const nvs = [...new Set(all.map((r) => r.ten_nv))].sort();
       const mine = all.some((r) => perm.myNv.has(normName(r.ten_nv)));
@@ -596,7 +603,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         exists: true, khoa: !!meta.khoa, imported_at: meta.imported_at, imported_by: meta.imported_by,
         file_name: b?.file_name ?? null, doi_chieu: meta.doi_chieu, giai_trinh: gts,
         // nhóm giải trình theo phân quyền hiện tại (tên sale đã chuẩn hoá → nhóm); tên không có → "nv:<tên>"
-        nhom_by_nv: Object.fromEntries([...cov.entries()].map(([n]) => [n, nhomOf(cov, n)])),
+        nhom_by_nv: Object.fromEntries([...cov.entries()].map(([n]) => [n, nhomOf(cov, n, ky)])),
       };
     }
 

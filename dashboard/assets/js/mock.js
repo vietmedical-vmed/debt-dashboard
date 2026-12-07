@@ -140,17 +140,20 @@
   const canSee = (p, r) => { const n = norm(r.ten_nv); return p.all || (p.bu && r.bu && p.bu.includes(r.bu)) || p.amNv.has(n) || p.myNv.has(n) || p.approveNv.has(n); };
   const pk = (ma, ng) => String(ma) + "\u0001" + String(ng);
   const uk = (ma, ng, nhom) => pk(ma, ng) + "\u0001" + String(nhom || "");
-  // Nhóm giải trình: "am:<username>" theo area manager phụ trách, không thì "nv:<tên sale>" (giống debt-api)
+  // Nhóm giải trình (giống debt-api): từ kỳ TACH_SALE_TU luôn "nv:<tên sale>"; trước đó "am:<username>" theo
+  // area manager phụ trách, không thì "nv:<tên sale>".
+  const TACH_SALE_TU = "2026-11";
   const amUsers = () => Object.values(USERS).filter((x) => x.role === "area_manager");
-  function nhomOf(nv) {
+  function nhomOf(nv, ky) {
     const n = norm(nv);
+    if (ky >= TACH_SALE_TU) return "nv:" + n;
     const am = amUsers().map((x) => x.username).sort().find((un) => perm(USERS[un]).p.amNv.has(n));
     return am ? "am:" + am : "nv:" + n;
   }
   // mine = đơn vị có KH của chính sale đang xem: sale sửa được cả đơn vị "am:" (giống debt-api, 2026-12-07)
   const canEditNhom = (p, me, nhom, mine) => p.role === "admin" || p.role === "manager" || !!mine
     || (nhom.startsWith("am:") && p.role === "area_manager" && nhom.slice(3) === me)
-    || (nhom.startsWith("nv:") && p.selfNv.has(nhom.slice(3)));
+    || (nhom.startsWith("nv:") && (p.selfNv.has(nhom.slice(3)) || p.amNv.has(nhom.slice(3))));
   const canEdit = (p, nv) => p.role === "admin" || p.role === "manager" || p.amNv.has(norm(nv)) || p.selfNv.has(norm(nv));
   const canApprove = (p, nv) => p.approveAll || p.approveNv.has(norm(nv));
 
@@ -189,8 +192,8 @@
       case "get_ky": {
         const meta = kyRow(p.ky); if (!meta) err("not_found");
         const kys = [p.ky, meta.ky_truoc];
-        const cache = new Map(); const nh = (nv) => { if (!cache.has(nv)) cache.set(nv, nhomOf(nv)); return cache.get(nv); };
-        const all = agg((S.cong_no[meta.import_id] || []).filter((r) => kys.includes(r.ky))).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv) }));
+        const cache = new Map(); const nh = (nv, ky) => { const ck = ky + "|" + nv; if (!cache.has(ck)) cache.set(ck, nhomOf(nv, ky)); return cache.get(ck); };
+        const all = agg((S.cong_no[meta.import_id] || []).filter((r) => kys.includes(r.ky))).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv, r.ky) }));
         const aggV = all.filter((r) => canSee(P, r));
         const ukr = (r) => uk(r.ma_kh, r.nganh_hang, r.nhom_gt);
         const unitNhom = new Map(aggV.map((r) => [ukr(r), r.nhom_gt]));
@@ -201,7 +204,7 @@
           ok: true, meta: P.all ? meta : { ...meta, bien_dong: null, doi_chieu: null },
           agg: aggV,
           hang_vay: (S.hang_vay[meta.import_id] || []).filter((r) => canSee(P, r)),
-          thu_tien: (S.thu_tien[meta.import_id] || []).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv) })).filter((r) => canSee(P, r)),
+          thu_tien: (S.thu_tien[meta.import_id] || []).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv, r.ky) })).filter((r) => canSee(P, r)),
           giai_trinh: S.giai_trinh.filter((g) => kys.includes(g.ky) && unitNhom.has(uk(g.ma_kh, g.nganh_hang, g.nhom_gt))).map((g) => {
             const k = uk(g.ma_kh, g.nganh_hang, g.nhom_gt);
             const rows = all.filter((r) => ukr(r) === k);
@@ -224,7 +227,7 @@
       }
       case "get_kh": {
         const meta = kyRow(p.ky); if (!meta) err("not_found");
-        const rows = (S.cong_no[meta.import_id] || []).filter((r) => r.ky === p.ky && r.ma_kh === p.ma_kh && r.nganh_hang === p.nganh_hang && !r.loai_tru && HD_GT.includes(r.nhom_no) && nhomOf(r.ten_nv) === p.nhom_gt)
+        const rows = (S.cong_no[meta.import_id] || []).filter((r) => r.ky === p.ky && r.ma_kh === p.ma_kh && r.nganh_hang === p.nganh_hang && !r.loai_tru && HD_GT.includes(r.nhom_no) && nhomOf(r.ten_nv, p.ky) === p.nhom_gt)
           .sort((a, b) => b.so_ngay_qua_han - a.so_ngay_qua_han);
         const hd = P.all ? rows : rows.filter((r) => canSee(P, r));
         if (!hd.length) err("forbidden");
@@ -236,7 +239,7 @@
       }
       case "save_gt": {
         const meta = kyRow(p.ky); if (!meta) err("not_found"); if (meta.khoa) err("ky_da_khoa");
-        const rowsAll = (S.cong_no[meta.import_id] || []).filter((r) => r.ky === p.ky && r.ma_kh === p.ma_kh && r.nganh_hang === p.nganh_hang && !r.loai_tru && nhomOf(r.ten_nv) === p.nhom_gt);
+        const rowsAll = (S.cong_no[meta.import_id] || []).filter((r) => r.ky === p.ky && r.ma_kh === p.ma_kh && r.nganh_hang === p.nganh_hang && !r.loai_tru && nhomOf(r.ten_nv, p.ky) === p.nhom_gt);
         if (!rowsAll.length) err("not_found");
         const nvs = [...new Set(rowsAll.map((r) => r.ten_nv))].sort();
         if (!canEditNhom(P, u.username, p.nhom_gt, rowsAll.some((r) => P.myNv.has(norm(r.ten_nv))))) err("forbidden");
@@ -291,7 +294,7 @@
         if (!k || !k.import_id) return { ok: true, exists: false };
         return { ok: true, exists: true, khoa: !!k.khoa, imported_at: k.imported_at, imported_by: k.imported_by, file_name: k.file_name || null,
           doi_chieu: k.doi_chieu, giai_trinh: S.giai_trinh.filter((g) => g.ky === p.ky),
-          nhom_by_nv: Object.fromEntries(dir().map((d) => [norm(d.ten_ps), nhomOf(d.ten_ps)])) };
+          nhom_by_nv: Object.fromEntries(dir().map((d) => [norm(d.ten_ps), nhomOf(d.ten_ps, p.ky)])) };
       }
       case "import_begin": {
         if (!P.canImport) err("forbidden");

@@ -45,7 +45,7 @@ Tên NV trong file kế toán = `dm_ps.ten_ps`.
 | manager | Tất cả | Mọi KH | Tất cả |
 | area_manager | KH của các PS phụ trách: `dm_ps.bu_code` thuộc `users.bu`, `dm_ps.area` thuộc `users.scope` (tên miền; trống thì lấy `users.mien` MB/MN/BOTH). Miền nào BU có > 1 team Active (vd CH&CS Miền Nam) thì chỉ team của AM: team trên dòng `dm_ps` của chính AM, hoặc team trùng tên tài khoản (`CHCS 1 Miền Nam` ↔ `CHCS 1 MN`) | KH của các PS đó (sửa chung với PS) | — |
 | product_manager | Ngành hàng theo `users.bu` (chcs/thnk/cttm, `all` = tất cả) | — | — |
-| ps (sale) | Chỉ KH của mình: `dm_ps.ps` = `users.scope` (hoặc username), hoặc `dm_ps.ten_ps` = họ tên | Mọi đơn vị giải trình có KH của mình, sửa chung với area manager (từ 07/12/2026). Đơn vị có cả KH của sale khác: PS chỉ thấy hóa đơn của mình, tích chọn hóa đơn của sale khác được giữ nguyên khi lưu | — |
+| ps (sale) | Chỉ KH của mình: `dm_ps.ps` = `users.scope` (hoặc username), hoặc `dm_ps.ten_ps` = họ tên | KH của mình, sửa chung với area manager (từ 07/12/2026). Từ kỳ T11/2026 mỗi sale 1 đơn vị riêng; kỳ trước, đơn vị có cả KH của sale khác thì PS chỉ thấy hóa đơn của mình, tích chọn hóa đơn của sale khác được giữ nguyên khi lưu | — |
 | purchasing | Không vào được | | |
 
 Tài khoản area manager không dùng nữa (hiện: `thnk_manager`) khai báo ở `AM_EXCLUDE` trong `debt-api`.
@@ -54,7 +54,7 @@ Số tổng toàn khối (biến động dư nợ, đối chiếu) chỉ trả v
 
 ## Nội dung giải trình
 
-Đơn vị giải trình: **kỳ × khách hàng × ngành hàng × người giải trình** (area manager phụ trách sale; sale không có AM thì nhóm riêng của sale đó) có nợ A2–A4 — mỗi đơn vị giải trình 1 lần: **Giải trình & kế hoạch xử lý** + **Tháng dự kiến thu** (`yyyy-mm`). Area manager phụ trách ít nhất 1 sale trong cặp thì giải trình cho cả cặp, nhưng chỉ thấy tên, số tiền, hóa đơn của sale mình phụ trách (số A2–A4 lúc lưu của cả cặp bị ẩn; cờ "Cần cập nhật" tính ở server). Popup hiện hóa đơn A1–A4. **Từ kỳ T11/2026 bắt buộc giải trình cả A1** (`A1_BAT_BUOC_TU` trong `config.js` và `debt-api`); kỳ trước đó giữ A2–A4.
+Đơn vị giải trình: **kỳ × khách hàng × ngành hàng × nhóm**. **Từ kỳ T11/2026 nhóm = từng sale** (`TACH_SALE_TU` trong `debt-api`): KH có nhiều sale thì mỗi sale 1 giải trình riêng, sale và area manager phụ trách đều sửa được. Kỳ trước đó nhóm = area manager phụ trách sale (sale không có AM thì nhóm riêng của sale đó), đơn vị có nợ A2–A4 — mỗi đơn vị giải trình 1 lần: **Giải trình & kế hoạch xử lý** + **Tháng dự kiến thu** (`yyyy-mm`). Area manager phụ trách ít nhất 1 sale trong cặp thì giải trình cho cả cặp, nhưng chỉ thấy tên, số tiền, hóa đơn của sale mình phụ trách (số A2–A4 lúc lưu của cả cặp bị ẩn; cờ "Cần cập nhật" tính ở server). Popup hiện hóa đơn A1–A4. **Từ kỳ T11/2026 bắt buộc giải trình cả A1** (`A1_BAT_BUOC_TU` trong `config.js` và `debt-api`); kỳ trước đó giữ A2–A4.
 Luồng phê duyệt **đang tắt** (`PHE_DUYET = false` ở `config.js` và `debt-api`): lưu giải trình = "Đã giải trình", area manager sửa lại được tới khi admin khoá kỳ.
 Bật lại thì có: lưu nháp / gửi duyệt → admin hoặc manager duyệt hoặc trả lại (bắt buộc nhận xét).
 
