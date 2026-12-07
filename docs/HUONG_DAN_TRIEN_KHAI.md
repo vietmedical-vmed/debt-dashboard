@@ -45,7 +45,8 @@ Quyền đi theo `shared.dm_ps` (dùng chung với sale-target):
 
 | Ngày | Ai | Việc |
 |---|---|---|
-| Kế toán gửi file | Admin | Quản trị → nạp file → kiểm đối chiếu → nạp. Đặt hạn giải trình (ví dụ +7 ngày). Gắn tài khoản cho sale mới nếu có. |
+| Kế toán gửi file dữ liệu công nợ | Admin | Quản trị → loại **Dữ liệu công nợ** → chọn file → kiểm số → nạp. Đặt hạn giải trình (ví dụ +7 ngày). Gắn tài khoản cho sale mới nếu có. |
+| Kế toán gửi file báo cáo | Admin | Quản trị → loại **Báo cáo bổ sung (hàng vay, thu tiền)** → chọn file → kiểm sheet BC với công nợ đang có → nạp. Chỉ thay hàng vay, thu tiền, mục I; công nợ giữ nguyên. |
 | Ngay sau đó | Admin | Gửi link app cho area manager và sale (email/Zalo nhóm). |
 | Trong hạn | Area manager | Tab **Giải trình** → bấm từng KH "Chưa giải trình" → ghi giải trình & kế hoạch xử lý, chọn tháng dự kiến thu (yyyy-mm) → **Lưu giải trình** (sửa lại được tới khi khoá kỳ). Từ kỳ thứ 2, nội dung tự điền sẵn từ kỳ trước, tháng phải chọn lại. Sale vào xem phần của mình. |
 | Trong hạn | Quản lý | Tab **Tổng hợp A1–A4** → bảng theo team: cột cuối cho biết KH nào chưa giải trình. (Luồng duyệt đang tắt.) |
@@ -70,10 +71,16 @@ Quyền đi theo `shared.dm_ps` (dùng chung với sale-target):
 
 ## D. Kế toán đổi mẫu file
 
+Từ T11/2026 kế toán gửi 2 file:
+- **File dữ liệu công nợ**: chỉ sheet `Dulieutong` của kỳ báo cáo (không có kỳ trước, không có sheet BC). Kỳ lấy từ cột "Tháng báo cáo" (nhận "26.T11", "Tháng 11/2026", "11.2026", "2026.11"). Số kỳ trước để so sánh lấy từ dữ liệu đã nạp của kỳ trước. Không có cột "CN nhóm B" → "chưa có BBBG/ĐCCN" suy từ cột BBBG (CTCH không tính; ngành khác tính khi BBBG không ghi "Có BBBG" — khớp đúng số sheet BC T10). Không có cột "Không lên báo cáo công nợ (x)" → hóa đơn kỳ trước đã loại (cùng mã KH + số hóa đơn) tự loại tiếp; màn nạp liệt kê các hóa đơn này.
+- **File báo cáo** gửi sau: dùng sheet `BC công nợ - NK`, `Công nợ hàng vay`, `Data thu tiền` (như mẫu cũ).
+
+File báo cáo đầy đủ kiểu cũ (có cả 4 sheet) nạp ở loại "Dữ liệu công nợ" thì nạp toàn bộ như trước.
+
 Bộ đọc dò cột theo **tên tiêu đề**, không theo vị trí. Đổi thứ tự cột không sao.
 Các tên bắt buộc giữ nguyên:
 - Sheet `BC công nợ - NK`: ô "Tháng báo cáo", "Tháng trước", "Ngày báo cáo:", mục "I. Biến động…", dòng "Tổng dư nợ tháng báo cáo".
-- Sheet `Dulieutong`: Mã KH, Tên KH, Tên NV, Còn nợ, Nhóm công nợ, Ngành hàng, Tháng báo cáo, Số ngày quá hạn, CN nhóm B, Không lên báo cáo công nợ (x).
+- Sheet `Dulieutong`: Mã KH, Tên KH, Tên NV, Còn nợ (hoặc Tổng số nợ), Nhóm công nợ, Ngành hàng, Tháng báo cáo. Nên có: Số ngày quá hạn / Ngày quá hạn, Số hóa đơn / Số, Ngày hóa đơn / Ngày, BBBG; CN nhóm B, Không lên báo cáo công nợ (x) nếu có.
 - Sheet `Công nợ hàng vay`: Chứng từ, Đối tượng, Tổng giá trị, Tên nhân viên.
 - Sheet `Data thu tiền`: Mã KH, Tên nhân viên, Tháng thanh toán, Phân loại, Số tiền (cột thứ 2).
 

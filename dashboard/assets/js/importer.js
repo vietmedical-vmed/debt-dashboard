@@ -1,12 +1,16 @@
-// Đọc file "KNK_Báo cáo công nợ Txx.yyyy.xlsb" do kế toán gửi.
-// Chạy được cả trên trình duyệt (window.DEBT_IMPORT) lẫn Node (module.exports) để kiểm thử.
+// Đọc file công nợ kế toán gửi. Chạy được cả trên trình duyệt (window.DEBT_IMPORT) lẫn Node
+// (module.exports) để kiểm thử.
 //
-// Sheet dùng:
-//   - "BC công nợ - NK"   : kỳ báo cáo, ngày báo cáo, biến động dư nợ (mục I), số tổng để đối chiếu
-//   - "Dulieutong"        : chi tiết từng hóa đơn (gồm kỳ báo cáo và kỳ trước)
-//   - "Công nợ hàng vay"  : hàng vay / hàng gửi chưa xuất hóa đơn
-//   - "Data thu tiền"     : các khoản khách hàng thanh toán (lấy tổng thu trong tháng báo cáo)
-// Cột được dò theo TÊN tiêu đề, không theo vị trí, để file đổi thứ tự cột vẫn đọc được.
+// Hai dạng file:
+//   - File dữ liệu công nợ (từ T11/2026): chỉ có sheet "Dulieutong" của kỳ báo cáo, tiêu đề cột kiểu mới
+//     ("Tổng số nợ", "Số", "Ngày", "Mã khay"...), không có kỳ trước. Kỳ lấy từ cột "Tháng báo cáo".
+//   - File báo cáo đầy đủ "KNK_Báo cáo công nợ Txx.yyyy.xlsb" (kiểu cũ), gồm các sheet:
+//       "BC công nợ - NK"   : kỳ báo cáo, ngày báo cáo, biến động dư nợ (mục I), số tổng để đối chiếu
+//       "Dulieutong"        : chi tiết từng hóa đơn (gồm kỳ báo cáo và kỳ trước)
+//       "Công nợ hàng vay"  : hàng vay / hàng gửi chưa xuất hóa đơn
+//       "Data thu tiền"     : các khoản khách hàng thanh toán (lấy tổng thu trong tháng báo cáo)
+// Sheet nào không có thì phần đó để trống (co.<phần> = false); màn Quản trị quyết định nạp phần nào.
+// Cột được dò theo TÊN tiêu đề (nhận cả tên cũ lẫn tên mới), không theo vị trí.
 (function (root) {
   const SHEETS = {
     bc: "BC công nợ - NK",
@@ -38,19 +42,36 @@
     return null;
   }
 
-  // "2026.10" | 2026.1 | "10/2026" | "2026-10" → "2026-10"
+  // "2026.10" | 2026.1 | "10/2026" | "2026-10" | "26.T11" | "Tháng 11/2026" | "11.2026" → "yyyy-mm"
   function toKy(v) {
     if (v == null || v === "") return null;
+    const ok = (y, m) => (+m >= 1 && +m <= 12 ? y + "-" + String(m).padStart(2, "0") : null);
     if (typeof v === "number") {
+      if (v >= 1 && v < 13) { // 11.2026 → tháng 11 năm 2026
+        const m = Math.floor(v);
+        return ok(String(Math.round((v - m) * 10000)), m);
+      }
       const s = v.toFixed(2); // 2026.1 → "2026.10"
-      return s.slice(0, 4) + "-" + s.slice(5, 7);
+      return ok(s.slice(0, 4), s.slice(5, 7));
     }
-    const s = norm(v);
+    const s = norm(v).replace(/^tháng\s*/i, "");
     let m = s.match(/^(\d{4})[.\-/](\d{1,2})$/);
-    if (m) return m[1] + "-" + m[2].padStart(2, "0");
-    m = s.match(/^(\d{1,2})\/(\d{4})$/);
-    if (m) return m[2] + "-" + m[1].padStart(2, "0");
+    if (m) return ok(m[1], m[2]);
+    m = s.match(/^(\d{1,2})[.\-/](\d{4})$/);
+    if (m) return ok(m[2], m[1]);
+    m = s.match(/^(\d{2})[.\-/\s]?T(\d{1,2})$/i); // "26.T11"
+    if (m) return ok("20" + m[1], m[2]);
     return null;
+  }
+  // "2026-11" → "2026-10"; "2026-01" → "2025-12"
+  function prevKy(ky) {
+    const [y, m] = ky.split("-").map(Number);
+    return m === 1 ? (y - 1) + "-12" : y + "-" + String(m - 1).padStart(2, "0");
+  }
+  // Ngày cuối tháng của kỳ, "yyyy-mm-dd".
+  function cuoiThang(ky) {
+    const [y, m] = ky.split("-").map(Number);
+    return ky + "-" + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0");
   }
 
   // Trả mảng các dòng (mảng giá trị). Dùng !data (dense) để không phải duyệt
@@ -71,15 +92,19 @@
   }
 
   // Tìm dòng tiêu đề chứa đủ các nhãn `must`; trả { index, col(name, nth) }.
+  // Mỗi nhãn có thể là mảng tên thay thế (tên cũ, tên mới): lấy tên đầu tiên có trong dòng.
   function findHeader(rows, must, maxScan = 40) {
+    const alts = (n) => (Array.isArray(n) ? n : [n]).map(low);
     for (let r = 0; r < Math.min(rows.length, maxScan); r++) {
       const labels = (rows[r] || []).map(low);
-      if (must.every((m) => labels.includes(low(m)))) {
+      if (must.every((m) => alts(m).some((a) => labels.includes(a)))) {
         return {
           index: r,
           col(name, nth = 1) {
-            let seen = 0;
-            for (let c = 0; c < labels.length; c++) if (labels[c] === low(name) && ++seen === nth) return c;
+            for (const a of alts(name)) {
+              let seen = 0;
+              for (let c = 0; c < labels.length; c++) if (labels[c] === a && ++seen === nth) return c;
+            }
             return -1;
           },
         };
@@ -138,16 +163,19 @@
   }
 
   // ── Sheet Dulieutong: chi tiết hóa đơn ──────────────────────────────
-  function parseChiTiet(rows) {
-    const hdr = findHeader(rows, ["Mã KH", "Tên KH", "Còn nợ", "Nhóm công nợ"]);
-    if (!hdr) throw new Error(`Sheet "${SHEETS.chiTiet}": không tìm thấy dòng tiêu đề (Mã KH, Tên KH, Còn nợ, Nhóm công nợ)`);
+  // Tên cột: [tên kiểu cũ, tên kiểu mới (file dữ liệu công nợ từ T11/2026)].
+  const COT_CON_NO = ["Còn nợ", "Tổng số nợ"];
+  function parseChiTiet(rows, stats = {}) {
+    const hdr = findHeader(rows, ["Mã KH", "Tên KH", COT_CON_NO, "Nhóm công nợ"]);
+    if (!hdr) throw new Error(`Sheet "${SHEETS.chiTiet}": không tìm thấy dòng tiêu đề (Mã KH, Tên KH, Còn nợ / Tổng số nợ, Nhóm công nợ)`);
     const C = (n) => hdr.col(n);
     const col = {
       loai_hinh: C("Loại hình doanh nghiệp"), khu_vuc: C("Khu vực"), ma_kh: C("Mã KH"), ten_kh: C("Tên KH"),
-      ten_nv: C("Tên NV"), gia_tri_hd: C("Giá trị hóa đơn/lần thanh toán"), da_thanh_toan: C("Đã thanh toán"),
-      con_no: C("Còn nợ"), ngay_hd: C("Ngày hóa đơn"), so_hd: C("Số hóa đơn"), ngay_hop_dong: C("Ngày hợp đồng"),
-      so_hop_dong: C("Số hợp đồng"), lan_tt: C("Lần thanh toán"), so_ngay_den_han: C("Số ngày đến hạn"),
-      ngay_den_han: C("Ngày đến hạn"), so_ngay_qua_han: C("Số ngày quá hạn"), khay: C("Khay"),
+      ten_nv: C("Tên NV"), gia_tri_hd: C(["Giá trị hóa đơn/lần thanh toán", "Giá trị hóa đơn"]),
+      da_thanh_toan: C(["Đã thanh toán", "Tổng giá trị thanh toán"]),
+      con_no: C(COT_CON_NO), ngay_hd: C(["Ngày hóa đơn", "Ngày"]), so_hd: C(["Số hóa đơn", "Số"]), ngay_hop_dong: C("Ngày hợp đồng"),
+      so_hop_dong: C(["Số hợp đồng", "Hợp đồng bán/ Số báo giá"]), lan_tt: C("Lần thanh toán"), so_ngay_den_han: C("Số ngày đến hạn"),
+      ngay_den_han: C("Ngày đến hạn"), so_ngay_qua_han: C(["Số ngày quá hạn", "Ngày quá hạn"]), khay: C(["Khay", "Mã khay"]),
       nganh_hang: C("Ngành hàng"), khoi: C("Khối kinh doanh"), ghi_chu: C("Ghi chú"), cn_nhom_b: C("CN nhóm B"),
       nhom_no: C("Nhóm công nợ"), hop_dong_ban: C("Hợp đồng bán"), bbbg: C("BBBG"), bb_doi_chieu: C("BB đối chiếu"),
       ky: C("Tháng báo cáo"), loai_tru: C("Không lên báo cáo công nợ (x)"), note: C("Note"),
@@ -156,13 +184,22 @@
       if (col[k] < 0) throw new Error(`Sheet "${SHEETS.chiTiet}": thiếu cột ${k}`);
     }
     const get = (row, k) => (col[k] >= 0 ? row[col[k]] : null);
+    // File không có cột "CN nhóm B" (dạng mới): suy từ cột BBBG theo cách kế toán đánh dấu ở file T10 —
+    // CTCH không bao giờ thuộc nhóm B; ngành khác thuộc nhóm B trừ khi BBBG ghi "Có BBBG".
+    const coNhomB = col.cn_nhom_b >= 0;
+    const nhomB = (row, nganh) => (coNhomB ? low(get(row, "cn_nhom_b")) === "x"
+      : low(nganh) !== "ctch" && !low(get(row, "bbbg")).startsWith("có bbbg"));
+    stats.suy_nhom_b = !coNhomB;
+    stats.co_cot_loai_tru = col.loai_tru >= 0;
+    stats.khong_ky = 0;
     const out = [];
     for (let r = hdr.index + 1; r < rows.length; r++) {
       const row = rows[r];
       if (!row || row.length === 0) continue;
       const ma = txt(get(row, "ma_kh"));
+      if (!ma) continue;
       const ky = toKy(get(row, "ky"));
-      if (!ma || !ky) continue;
+      if (!ky) { stats.khong_ky++; continue; }
       const khoi = txt(get(row, "khoi"));
       if (khoi && low(khoi) !== "ngoại khoa") continue;
       const nganh = txt(get(row, "nganh_hang"));
@@ -188,7 +225,7 @@
         nganh_hang: nganh,
         bu: buOf(nganh),
         nhom_no: txt(get(row, "nhom_no")),
-        khong_chung_tu: low(get(row, "cn_nhom_b")) === "x",
+        khong_chung_tu: nhomB(row, nganh),
         hop_dong_ban: txt(get(row, "hop_dong_ban")),
         bbbg: txt(get(row, "bbbg")),
         bb_doi_chieu: txt(get(row, "bb_doi_chieu")),
@@ -287,56 +324,100 @@
   }
 
   // Đọc toàn bộ workbook. `XLSX` là thư viện SheetJS.
+  // co = sheet nào có trong file: { bc, cong_no, hang_vay, thu_tien }.
   function parseWorkbook(wb) {
-    const missing = [SHEETS.bc, SHEETS.chiTiet].filter((s) => !wb.Sheets[s]);
-    if (missing.length) throw new Error("File thiếu sheet: " + missing.join(", "));
-    const bc = parseBC(rowsOf(wb.Sheets[SHEETS.bc]));
-    if (!bc.ky) throw new Error(`Không đọc được "Tháng báo cáo" trên sheet "${SHEETS.bc}"`);
-    const chiTiet = parseChiTiet(rowsOf(wb.Sheets[SHEETS.chiTiet]));
-    const hangVay = parseHangVay(rowsOf(wb.Sheets[SHEETS.hangVay]));
-    const thuTien = parseThuTien(rowsOf(wb.Sheets[SHEETS.thuTien]), bc.ky);
+    const has = (k) => !!wb.Sheets[SHEETS[k]];
+    if (!has("bc") && !has("chiTiet")) throw new Error(`File không có sheet "${SHEETS.chiTiet}" hay "${SHEETS.bc}"`);
+    const bc = has("bc") ? parseBC(rowsOf(wb.Sheets[SHEETS.bc])) : null;
+    if (bc && !bc.ky) throw new Error(`Không đọc được "Tháng báo cáo" trên sheet "${SHEETS.bc}"`);
+    const st = {};
+    const chiTiet = has("chiTiet") ? parseChiTiet(rowsOf(wb.Sheets[SHEETS.chiTiet]), st) : [];
+
+    // Kỳ: theo sheet BC; file chỉ có Dulieutong → kỳ xuất hiện nhiều nhất ở cột "Tháng báo cáo".
+    let ky = bc && bc.ky;
+    if (!ky) {
+      const dem = new Map();
+      for (const r of chiTiet) dem.set(r.ky, (dem.get(r.ky) || 0) + 1);
+      ky = [...dem.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] || null;
+    }
+    if (!ky) throw new Error(`Không xác định được kỳ báo cáo (cột "Tháng báo cáo" sheet "${SHEETS.chiTiet}")`);
+    const kyTruoc = (bc && bc.ky_truoc) || prevKy(ky);
+    const ngayBC = (bc && bc.ngay_bao_cao) || cuoiThang(ky);
+
+    const hangVay = has("hangVay") ? parseHangVay(rowsOf(wb.Sheets[SHEETS.hangVay])) : null;
+    const thuTien = has("thuTien") ? parseThuTien(rowsOf(wb.Sheets[SHEETS.thuTien]), ky) : null;
+    const co = { bc: !!bc, cong_no: chiTiet.some((r) => r.ky === ky), hang_vay: hangVay != null, thu_tien: thuTien != null };
 
     const kys = [...new Set(chiTiet.map((r) => r.ky))].sort();
     const warnings = [];
     const lech = (a, b) => Math.abs((a || 0) - (b || 0)) > 1; // lệch > 1 triệu
-    const tongKy = tongTheoNhom(chiTiet, bc.ky);
-    const dc = bc.doi_chieu.ky;
-    if (dc) {
+    const tongKy = tongTheoNhom(chiTiet, ky);
+    const bcDc = bc ? bc.doi_chieu : {};
+    if (co.cong_no && bcDc.ky) {
       for (const g of ["A0", "A1", "A2", "A3", "A4", "tong"]) {
-        if (lech(tongKy[g], dc[g])) warnings.push(`Kỳ ${bc.ky} nhóm ${g}: chi tiết ${tongKy[g].toFixed(1)} tr ≠ sheet BC ${dc[g].toFixed(1)} tr`);
+        if (lech(tongKy[g], bcDc.ky[g])) warnings.push(`Kỳ ${ky} nhóm ${g}: chi tiết ${tongKy[g].toFixed(1)} tr ≠ sheet BC ${bcDc.ky[g].toFixed(1)} tr`);
       }
     }
-    if (bc.doi_chieu.chua_bbbg != null && lech(tongKy.chua_bbbg, bc.doi_chieu.chua_bbbg)) {
-      warnings.push(`Dư nợ chưa có BBBG/ĐCCN: chi tiết ${tongKy.chua_bbbg.toFixed(1)} tr ≠ sheet BC ${bc.doi_chieu.chua_bbbg.toFixed(1)} tr`);
+    if (co.cong_no && bcDc.chua_bbbg != null && lech(tongKy.chua_bbbg, bcDc.chua_bbbg)) {
+      warnings.push(`Dư nợ chưa có BBBG/ĐCCN: chi tiết ${tongKy.chua_bbbg.toFixed(1)} tr ≠ sheet BC ${bcDc.chua_bbbg.toFixed(1)} tr`);
     }
-    const tongHV = hangVay.reduce((s, r) => s + r.gia_tri, 0) / 1e6;
-    if (bc.doi_chieu.hang_vay != null && lech(tongHV, bc.doi_chieu.hang_vay)) {
-      warnings.push(`Hàng vay: chi tiết ${tongHV.toFixed(1)} tr ≠ sheet BC ${bc.doi_chieu.hang_vay.toFixed(1)} tr`);
+    const tongHV = hangVay ? hangVay.reduce((s, r) => s + r.gia_tri, 0) / 1e6 : null;
+    const warningsBc = []; // cảnh báo phần báo cáo (hàng vay), tách riêng để màn nạp bổ sung chỉ hiện phần này
+    if (hangVay && bcDc.hang_vay != null && lech(tongHV, bcDc.hang_vay)) {
+      warningsBc.push(`Hàng vay: chi tiết ${tongHV.toFixed(1)} tr ≠ sheet BC ${bcDc.hang_vay.toFixed(1)} tr`);
     }
-    if (bc.ky_truoc && bc.doi_chieu.ky_truoc && kys.includes(bc.ky_truoc)) {
-      const t = tongTheoNhom(chiTiet, bc.ky_truoc);
-      if (lech(t.tong, bc.doi_chieu.ky_truoc.tong)) warnings.push(`Kỳ trước ${bc.ky_truoc}: chi tiết ${t.tong.toFixed(1)} tr ≠ sheet BC ${bc.doi_chieu.ky_truoc.tong.toFixed(1)} tr`);
+    if (bcDc.ky_truoc && kys.includes(kyTruoc)) {
+      const t = tongTheoNhom(chiTiet, kyTruoc);
+      if (lech(t.tong, bcDc.ky_truoc.tong)) warnings.push(`Kỳ trước ${kyTruoc}: chi tiết ${t.tong.toFixed(1)} tr ≠ sheet BC ${bcDc.ky_truoc.tong.toFixed(1)} tr`);
     }
-    if (!kys.includes(bc.ky)) warnings.push(`Sheet ${SHEETS.chiTiet} không có dòng nào của kỳ ${bc.ky}`);
+    if (has("chiTiet") && !co.cong_no) warnings.push(`Sheet ${SHEETS.chiTiet} không có dòng nào của kỳ ${ky}`);
+    const khac = chiTiet.filter((r) => r.ky !== ky && r.ky !== kyTruoc).length;
+    if (khac) warnings.push(`${khac} dòng có "Tháng báo cáo" khác kỳ ${ky} / ${kyTruoc}: bỏ qua`);
+    if (st.khong_ky) warnings.push(`${st.khong_ky} dòng có mã KH nhưng không đọc được "Tháng báo cáo": bỏ qua`);
 
     return {
-      ky: bc.ky,
-      ky_truoc: bc.ky_truoc,
-      ngay_bao_cao: bc.ngay_bao_cao,
-      bien_dong: bc.bien_dong,
-      doi_chieu: { ...bc.doi_chieu, tinh_lai: tongKy, hang_vay_tinh_lai: tongHV },
+      ky,
+      ky_truoc: kyTruoc,
+      ngay_bao_cao: ngayBC,
+      co,
+      suy_nhom_b: !!st.suy_nhom_b, // "chưa có BBBG/ĐCCN" suy từ cột BBBG (file không có cột CN nhóm B)
+      co_cot_loai_tru: !!st.co_cot_loai_tru, // có cột "Không lên báo cáo công nợ (x)"
+      bien_dong: bc ? bc.bien_dong : null,
+      // Số sheet BC (ky, ky_truoc, chua_bbbg, hang_vay) + số tính lại từ chi tiết (tinh_lai, hang_vay_tinh_lai).
+      doi_chieu: { ...bcDc, ...(co.cong_no ? { tinh_lai: tongKy } : {}), ...(hangVay ? { hang_vay_tinh_lai: tongHV } : {}) },
       kys,
       cong_no: chiTiet,
-      hang_vay: hangVay,
-      thu_tien: thuTien,
+      hang_vay: hangVay || [],
+      thu_tien: thuTien || [],
       warnings,
+      warnings_bc: warningsBc,
     };
+  }
+
+  // File không có cột "Không lên báo cáo công nợ (x)" (dạng mới): hóa đơn kỳ trước đã loại (cùng mã KH + số HĐ)
+  // thì loại tiếp ở kỳ này (quyết định 2026-12-07). `list` = [{ ma_kh, so_hd, note }] từ import_check.
+  // Sửa `p` tại chỗ (loai_tru, note, số tính lại); trả các dòng bị loại.
+  function apLoaiTruKyTruoc(p, list) {
+    const key = (r) => r.ma_kh + "|" + (r.so_hd || "");
+    const m = new Map((list || []).map((x) => [key(x), x]));
+    const hit = [];
+    for (const r of p.cong_no) {
+      if (r.ky !== p.ky || r.loai_tru) continue;
+      const x = m.get(key(r));
+      if (!x) continue;
+      r.loai_tru = true;
+      if (!r.note && x.note) r.note = x.note;
+      hit.push(r);
+    }
+    if (hit.length && p.doi_chieu.tinh_lai) p.doi_chieu.tinh_lai = tongTheoNhom(p.cong_no, p.ky);
+    p.loai_tru_ky_truoc = hit;
+    return hit;
   }
 
   // Tùy chọn đọc chỉ các sheet cần thiết (nhanh hơn nhiều với file 5 MB).
   const READ_OPTS = { type: "array", dense: true, cellDates: false, cellFormula: false, cellHTML: false, cellText: false, sheets: Object.values(SHEETS) };
 
-  const api = { SHEETS, READ_OPTS, parseWorkbook, tongTheoNhom, toKy, toDate, buOf };
+  const api = { SHEETS, READ_OPTS, parseWorkbook, apLoaiTruKyTruoc, tongTheoNhom, toKy, toDate, buOf, prevKy };
   root.DEBT_IMPORT = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

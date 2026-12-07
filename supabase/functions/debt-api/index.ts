@@ -389,15 +389,24 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const meta = await getKyRow(db, ky);
       if (!meta || !meta.import_id) throw new HttpError("not_found", 404);
       const kys = [ky, meta.ky_truoc].filter(Boolean);
-      const [agg, hv, tt, gt] = await Promise.all([
-        fetchAll((a, b) => D().from("v_cong_no_agg").select("ky, ma_kh, ten_kh, ten_nv, nganh_hang, bu, loai_hinh, khu_vuc, nhom_no, khong_chung_tu, con_no, so_hd, max_ngay_qua_han")
-          .eq("import_id", meta.import_id).in("ky", kys).order("ky").order("ma_kh").order("ten_nv").order("nganh_hang").order("nhom_no").order("khong_chung_tu").range(a, b)),
+      const bcId = meta.import_bc_id ?? meta.import_id; // batch cung cấp hàng vay / thu tiền
+      const AGG_COLS = "ky, ma_kh, ten_kh, ten_nv, nganh_hang, bu, loai_hinh, khu_vuc, nhom_no, khong_chung_tu, con_no, so_hd, max_ngay_qua_han";
+      const aggOf = (importId: string, ks: string[]) => fetchAll((a, b) => D().from("v_cong_no_agg").select(AGG_COLS)
+        .eq("import_id", importId).in("ky", ks).order("ky").order("ma_kh").order("ten_nv").order("nganh_hang").order("nhom_no").order("khong_chung_tu").range(a, b));
+      const [agg0, hv, tt, gt] = await Promise.all([
+        aggOf(meta.import_id, kys),
         fetchAll((a, b) => D().from("hang_vay").select("thang_xuat, chung_tu, ma_kh, ten_kh, ma_hang, ten_hang, dvt, sl, don_gia, gia_tri, ten_nv, nganh_hang, bu, ghi_chu")
-          .eq("import_id", meta.import_id).order("id").range(a, b)),
+          .eq("import_id", bcId).order("id").range(a, b)),
         fetchAll((a, b) => D().from("thu_tien").select("ky, ma_kh, ten_kh, ten_nv, nganh_hang, bu, so_tien, so_ct")
-          .eq("import_id", meta.import_id).order("id").range(a, b)),
+          .eq("import_id", bcId).order("id").range(a, b)),
         fetchAll((a, b) => D().from("giai_trinh").select("*").in("ky", kys).order("id").range(a, b)),
       ]);
+      // File dữ liệu công nợ (từ T11/2026) không có dòng kỳ trước → lấy số kỳ trước từ batch của chính kỳ trước.
+      let agg = agg0;
+      if (meta.ky_truoc && !agg0.some((r) => r.ky === meta.ky_truoc)) {
+        const prev = await getKyRow(db, meta.ky_truoc);
+        if (prev?.import_id) agg = [...(await aggOf(prev.import_id, [meta.ky_truoc])), ...agg0];
+      }
       // Đổi tên KH sang customer_alias (giữ tên kế toán ở ten_kh_goc).
       const alias = await aliasById(db, [...agg.map((r) => r.ma_kh), ...tt.map((r) => r.ma_kh), ...hv.map((r) => r.ma_kh)]);
       const idByName = new Map<string, string>();
@@ -595,13 +604,30 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       if (!perm.canImport) throw new HttpError("forbidden", 403);
       const ky = needKy(p.ky);
       const meta = await getKyRow(db, ky);
-      if (!meta || !meta.import_id) return { exists: false };
-      const { data: b } = await D().from("import_batch").select("file_name, created_at, created_by").eq("id", meta.import_id).maybeSingle();
+      // Hóa đơn kỳ trước đã loại khỏi báo cáo: file mới không có cột "Không lên báo cáo" → client loại tiếp.
+      let loaiTruTruoc: unknown[] = [];
+      if (typeof p.ky_truoc === "string" && KY_RE.test(p.ky_truoc)) {
+        const prev = await getKyRow(db, p.ky_truoc);
+        if (prev?.import_id) {
+          loaiTruTruoc = await fetchAll((a, z) => D().from("cong_no").select("ma_kh, so_hd, note")
+            .eq("import_id", prev.import_id).eq("ky", p.ky_truoc).eq("loai_tru", true).order("id").range(a, z));
+        }
+      }
+      if (!meta) return { exists: false, loai_tru_truoc: loaiTruTruoc };
+      const batchInfo = async (id: string | null) => {
+        if (!id) return null;
+        const { data } = await D().from("import_batch").select("file_name, created_at, created_by, so_dong").eq("id", id).maybeSingle();
+        return data;
+      };
+      const [b, bc] = await Promise.all([batchInfo(meta.import_id), batchInfo(meta.import_bc_id ?? meta.import_id)]);
+      const coBc = !!meta.import_bc_id || Number(bc?.so_dong?.hang_vay ?? 0) + Number(bc?.so_dong?.thu_tien ?? 0) > 0;
       const gts = await fetchAll((a, z) => D().from("giai_trinh")
         .select("ma_kh, nganh_hang, nhom_gt, ten_nv, ten_kh, du_no_qua_han, trang_thai, cap_nhat_luc").eq("ky", ky).order("id").range(a, z));
       return {
-        exists: true, khoa: !!meta.khoa, imported_at: meta.imported_at, imported_by: meta.imported_by,
+        exists: !!meta.import_id, khoa: !!meta.khoa, loai_tru_truoc: loaiTruTruoc, imported_at: meta.imported_at, imported_by: meta.imported_by,
         file_name: b?.file_name ?? null, doi_chieu: meta.doi_chieu, giai_trinh: gts,
+        // Phần hàng vay / thu tiền / mục I đang có của kỳ (null = chưa nạp)
+        bao_cao: coBc ? { file_name: bc?.file_name ?? null, created_at: bc?.created_at ?? null, created_by: bc?.created_by ?? null, so_dong: bc?.so_dong ?? null } : null,
         // nhóm giải trình theo phân quyền hiện tại (tên sale đã chuẩn hoá → nhóm); tên không có → "nv:<tên>"
         nhom_by_nv: Object.fromEntries([...cov.entries()].map(([n]) => [n, nhomOf(cov, n, ky)])),
       };
@@ -612,8 +638,9 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const ky = needKy(p.ky);
       const cur = await getKyRow(db, ky);
       if (cur?.khoa) throw new HttpError("ky_da_khoa"); // kỳ đã khoá: phải mở khoá mới nạp lại được
+      const loai = p.loai === "bao_cao" ? "bao_cao" : "cong_no";
       const { data, error } = await D().from("import_batch")
-        .insert({ ky, file_name: str(p.file_name, 300), created_by: s.username }).select("id").single();
+        .insert({ ky, loai, file_name: str(p.file_name, 300), created_by: s.username }).select("id").single();
       if (error) throw new Error(error.message);
       return { import_id: data.id };
     }
@@ -621,8 +648,9 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       if (!perm.canImport) throw new HttpError("forbidden", 403);
       const cols = COLS[p.table];
       if (!cols || !Array.isArray(p.rows) || p.rows.length > 3000) throw new HttpError("bad_payload");
-      const { data: b } = await D().from("import_batch").select("trang_thai").eq("id", p.import_id).maybeSingle();
+      const { data: b } = await D().from("import_batch").select("trang_thai, loai").eq("id", p.import_id).maybeSingle();
       if (!b || b.trang_thai !== "dang_nap") throw new HttpError("batch_khong_hop_le");
+      if (b.loai === "bao_cao" && p.table === "cong_no") throw new HttpError("bad_payload");
       const rows = p.rows.map((r: any) => {
         const o: Record<string, unknown> = { import_id: p.import_id };
         for (const c of cols) o[c] = r[c] ?? null;
@@ -639,24 +667,47 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const m = p.meta || {};
       const old = await getKyRow(db, b.ky);
       if (old?.khoa) throw new HttpError("ky_da_khoa");
+      const kyTruoc = KY_RE.test(m.ky_truoc || "") ? m.ky_truoc : null;
+      // 3 trường hợp:
+      //   bao_cao              : chỉ thay hàng vay / thu tiền / mục I / số sheet BC; công nợ giữ nguyên.
+      //   cong_no + co_bao_cao : file báo cáo đầy đủ kiểu cũ → thay toàn bộ như trước.
+      //   cong_no (file mới)   : chỉ thay công nợ; hàng vay / thu tiền / mục I đang có được giữ.
+      const laBC = b.loai === "bao_cao";
+      const du = !laBC && !!m.co_bao_cao;
+      const cnId = laBC ? (old?.import_id ?? null) : b.id;
+      let bcId: string | null = laBC || du ? b.id : (old?.import_bc_id ?? null);
+      if (!laBC && !du && !bcId && old?.import_id) {
+        // Kỳ đang dùng batch kiểu cũ (có cả hàng vay / thu tiền) → giữ batch đó làm nguồn hàng vay / thu tiền.
+        const { data: ob } = await D().from("import_batch").select("so_dong").eq("id", old.import_id).maybeSingle();
+        if (Number(ob?.so_dong?.hang_vay ?? 0) + Number(ob?.so_dong?.thu_tien ?? 0) > 0) bcId = old.import_id;
+      }
       const { error } = await D().from("ky_bao_cao").upsert({
         ky: b.ky,
-        ky_truoc: KY_RE.test(m.ky_truoc || "") ? m.ky_truoc : null,
-        ngay_bao_cao: dateOrNull(m.ngay_bao_cao),
+        ky_truoc: laBC ? (old?.ky_truoc ?? kyTruoc) : kyTruoc,
+        ngay_bao_cao: laBC || du ? (dateOrNull(m.ngay_bao_cao) ?? old?.ngay_bao_cao ?? null) : (old?.ngay_bao_cao ?? dateOrNull(m.ngay_bao_cao)),
         han_giai_trinh: old?.han_giai_trinh ?? null,
         khoa: old?.khoa ?? false,
-        import_id: b.id,
-        bien_dong: m.bien_dong ?? null,
-        doi_chieu: m.doi_chieu ?? null,
+        import_id: cnId,
+        import_bc_id: bcId && bcId !== cnId ? bcId : null,
+        bien_dong: laBC || du ? (m.bien_dong ?? old?.bien_dong ?? null) : (old?.bien_dong ?? null),
+        // Số đối chiếu: file chỉ có 1 phần → ghép với phần đang có (vd số sheet BC giữ, số tính lại từ chi tiết thay).
+        doi_chieu: du ? (m.doi_chieu ?? null) : { ...(old?.doi_chieu ?? {}), ...(m.doi_chieu ?? {}) },
         imported_by: s.username,
         imported_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       }, { onConflict: "ky" });
       if (error) throw new Error(error.message);
       await D().from("import_batch").update({ trang_thai: "xong", so_dong: p.so_dong ?? null }).eq("id", b.id);
-      // Xoá batch cũ của cùng kỳ (cascade xoá chi tiết). Giải trình không phụ thuộc batch nên giữ nguyên.
-      const { data: olds } = await D().from("import_batch").select("id").eq("ky", b.ky).neq("id", b.id);
-      for (const o of olds ?? []) await D().from("import_batch").delete().eq("id", o.id);
+      // Xoá batch cũ của cùng kỳ không còn dùng (cascade xoá chi tiết). Giải trình không phụ thuộc batch nên giữ nguyên.
+      const keep = new Set([b.id, cnId, bcId].filter(Boolean));
+      const { data: olds } = await D().from("import_batch").select("id").eq("ky", b.ky);
+      for (const o of olds ?? []) if (!keep.has(o.id)) await D().from("import_batch").delete().eq("id", o.id);
+      // Batch kiểu cũ còn giữ chỉ cho 1 phần: xoá phần không còn dùng.
+      if (bcId && cnId && bcId !== cnId) {
+        await D().from("cong_no").delete().eq("import_id", bcId);
+        await D().from("hang_vay").delete().eq("import_id", cnId);
+        await D().from("thu_tien").delete().eq("import_id", cnId);
+      }
       return { ok: true };
     }
     case "import_abort": {
@@ -682,7 +733,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const [{ data: rows }, { data: usersRaw }, { data: latest }, { data: psDir }] = await Promise.all([
         D().from("sale_map").select("*").order("ten_nv"),
         db.schema("shared").from("users").select("username, ho_va_ten, role, bu, mien, scope, active").order("username"),
-        D().from("ky_bao_cao").select("import_id").not("import_id", "is", null).order("ky", { ascending: false }).limit(1),
+        D().from("ky_bao_cao").select("import_id, import_bc_id").not("import_id", "is", null).order("ky", { ascending: false }).limit(1),
         db.schema("shared").from("dm_ps").select("ps, ten_ps, bu, bu_code, team, area, trang_thai"),
       ]);
       const users = (usersRaw ?? []).filter((u: any) => u.active !== false);
@@ -705,7 +756,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       let names: string[] = [];
       if (latest?.[0]?.import_id) {
         const agg = await fetchAll((a, b) => D().from("v_cong_no_agg").select("ten_nv").eq("import_id", latest[0].import_id).order("ten_nv").range(a, b));
-        const hv = await fetchAll((a, b) => D().from("hang_vay").select("ten_nv").eq("import_id", latest[0].import_id).order("id").range(a, b));
+        const hv = await fetchAll((a, b) => D().from("hang_vay").select("ten_nv").eq("import_id", latest[0].import_bc_id ?? latest[0].import_id).order("id").range(a, b));
         names = [...new Set([...agg, ...hv].map((r) => r.ten_nv))].sort();
       }
       return {

@@ -11,7 +11,16 @@
   const CHUNK = 1000;
 
   // ── 1. Nạp file ───────────────────────────────────────────────────
+  // 2 loại (từ T11/2026 kế toán gửi riêng):
+  //   cong_no : file dữ liệu công nợ (sheet Dulieutong). File báo cáo đầy đủ kiểu cũ chọn loại này thì nạp luôn
+  //             hàng vay, thu tiền, mục I như trước.
+  //   bao_cao : file báo cáo gửi sau → chỉ lấy hàng vay, thu tiền, mục I, số sheet BC; không đụng công nợ.
+  const LOAI = [
+    { id: "cong_no", label: "Dữ liệu công nợ", hint: "Chi tiết hóa đơn (sheet Dulieutong). Thay số công nợ của kỳ; hàng vay, thu tiền, mục I đang có được giữ. File báo cáo đầy đủ kiểu cũ thì nạp luôn cả các phần đó." },
+    { id: "bao_cao", label: "Báo cáo bổ sung (hàng vay, thu tiền)", hint: "File báo cáo kế toán gửi sau: chỉ lấy sheet \"Công nợ hàng vay\", \"Data thu tiền\" và mục I / số tổng sheet BC. Không đụng số công nợ." },
+  ];
   function NapFile({ onDone }) {
+    const [loai, setLoai] = useState("cong_no");
     const [parsed, setParsed] = useState(null);
     const [fileName, setFileName] = useState("");
     const [busy, setBusy] = useState(false);
@@ -20,22 +29,33 @@
     const [done, setDone] = useState(null);
     const [check, setCheck] = useState(null);     // kết quả import_check của kỳ trong file
     const [confirmed, setConfirmed] = useState(false);
+    const laBC = loai === "bao_cao";
+    const reset = () => { setParsed(null); setCheck(null); setConfirmed(false); };
 
     const onFile = async (e) => {
       const file = e.target.files && e.target.files[0];
       e.target.value = "";
       if (!file) return;
-      setParsed(null); setCheck(null); setConfirmed(false); setError(null); setDone(null); setFileName(file.name); setBusy(true); setProgress("Đang đọc file…");
+      reset(); setError(null); setDone(null); setFileName(file.name); setBusy(true); setProgress("Đang đọc file…");
       await new Promise((r) => setTimeout(r, 30)); // cho UI vẽ trạng thái trước khi đọc (đồng bộ, ~1–3 giây)
       try {
         const wb = XLSX.read(await file.arrayBuffer(), IMP.READ_OPTS);
         const parsedNow = IMP.parseWorkbook(wb);
+        const co = parsedNow.co;
+        if (!laBC && !co.cong_no) throw new Error("File không có dữ liệu công nợ (sheet \"" + IMP.SHEETS.chiTiet + "\") của kỳ " + fmtKyLabel(parsedNow.ky) + ".");
+        if (laBC && !co.hang_vay && !co.thu_tien) throw new Error("File không có sheet \"" + IMP.SHEETS.hangVay + "\" hay \"" + IMP.SHEETS.thuTien + "\". File dữ liệu công nợ thì chọn loại \"Dữ liệu công nợ\".");
         setProgress("Kiểm tra dữ liệu đang có của kỳ " + fmtKyLabel(parsedNow.ky) + "…");
-        setCheck(await api("import_check", { ky: parsedNow.ky }));
+        const chk = await api("import_check", { ky: parsedNow.ky, ky_truoc: parsedNow.ky_truoc });
+        // File không có cột "Không lên báo cáo công nợ (x)": loại tiếp các hóa đơn kỳ trước đã loại.
+        if (!laBC && !parsedNow.co_cot_loai_tru) IMP.apLoaiTruKyTruoc(parsedNow, chk.loai_tru_truoc);
+        setCheck(chk);
         setParsed(parsedNow);
       } catch (err) { setError(err.message || String(err)); }
       setBusy(false); setProgress(null);
     };
+
+    // File báo cáo đầy đủ kiểu cũ nạp ở loại "Dữ liệu công nợ" → nạp luôn hàng vay, thu tiền, mục I.
+    const duBo = (p) => !laBC && (p.co.hang_vay || p.co.thu_tien);
 
     const upload = async () => {
       const p = parsed;
@@ -43,12 +63,14 @@
       let importId = null;
       try {
         const kys = [p.ky, p.ky_truoc].filter(Boolean);
-        const cong_no = p.cong_no.filter((r) => kys.includes(r.ky));
-        const tables = [["cong_no", cong_no], ["hang_vay", p.hang_vay], ["thu_tien", p.thu_tien]];
+        const cong_no = laBC ? [] : p.cong_no.filter((r) => kys.includes(r.ky));
+        const full = duBo(p);
+        const coBC = laBC || full;
+        const tables = [["cong_no", cong_no], ["hang_vay", coBC ? p.hang_vay : []], ["thu_tien", coBC ? p.thu_tien : []]];
         const total = tables.reduce((t, [, rows]) => t + rows.length, 0);
         let sent = 0;
         setProgress("Tạo lần nạp…");
-        importId = (await api("import_begin", { ky: p.ky, file_name: fileName })).import_id;
+        importId = (await api("import_begin", { ky: p.ky, loai, file_name: fileName })).import_id;
         for (const [table, rows] of tables) {
           for (let i = 0; i < rows.length; i += CHUNK) {
             await api("import_rows", { import_id: importId, table, rows: rows.slice(i, i + CHUNK) });
@@ -57,14 +79,24 @@
           }
         }
         setProgress("Hoàn tất…");
+        const { tinh_lai, ...dcBC } = p.doi_chieu;
         await api("import_commit", {
           import_id: importId,
-          meta: { ky_truoc: p.ky_truoc, ngay_bao_cao: p.ngay_bao_cao, bien_dong: p.bien_dong, doi_chieu: p.doi_chieu },
-          so_dong: { cong_no: cong_no.length, hang_vay: p.hang_vay.length, thu_tien: p.thu_tien.length },
+          meta: {
+            ky_truoc: p.ky_truoc, ngay_bao_cao: p.co.bc ? p.ngay_bao_cao : (laBC ? null : p.ngay_bao_cao),
+            co_bao_cao: full,
+            bien_dong: coBC ? p.bien_dong : null,
+            // Chỉ gửi phần số đối chiếu của loại file này; server ghép với phần đang có.
+            doi_chieu: full ? p.doi_chieu : laBC ? dcBC : { tinh_lai },
+          },
+          so_dong: { cong_no: cong_no.length, hang_vay: tables[1][1].length, thu_tien: tables[2][1].length },
         });
         D.invalidate();
-        setDone("Đã nạp kỳ " + fmtKyLabel(p.ky) + " (" + total.toLocaleString("vi-VN") + " dòng). Giải trình đã nhập trước đó được giữ nguyên.");
-        setParsed(null); setCheck(null); setConfirmed(false);
+        setDone(laBC
+          ? "Đã nạp hàng vay, thu tiền kỳ " + fmtKyLabel(p.ky) + " (" + total.toLocaleString("vi-VN") + " dòng). Số công nợ giữ nguyên."
+          : "Đã nạp kỳ " + fmtKyLabel(p.ky) + " (" + total.toLocaleString("vi-VN") + " dòng). Giải trình đã nhập trước đó được giữ nguyên."
+            + (full ? "" : " Hàng vay, thu tiền: nạp bằng loại \"Báo cáo bổ sung\" khi có file báo cáo."));
+        reset();
         onDone && onDone();
       } catch (err) {
         setError(errorText(err.message));
@@ -74,17 +106,78 @@
     };
 
     const dc = parsed && parsed.doi_chieu;
+    const f0 = (v) => (v == null ? "—" : Math.round(v).toLocaleString("vi-VN"));
     const line = (label, bc, tinh) => {
-      const lech = bc != null && Math.abs(bc - tinh) > 1;
+      const lech = bc != null && tinh != null && Math.abs(bc - tinh) > 1;
       return h("tr", { key: label, className: lech ? "bg-red-50" : "" },
         h("td", { className: T.td }, label),
-        h("td", { className: T.num }, bc == null ? "—" : Math.round(bc).toLocaleString("vi-VN")),
-        h("td", { className: T.num }, Math.round(tinh).toLocaleString("vi-VN")),
-        h("td", { className: T.td }, bc == null ? h("span", { className: "text-slate-400" }, "—") : lech ? h(UI.Badge, { tone: "red" }, "Lệch") : h(UI.Badge, { tone: "green" }, "Khớp")));
+        h("td", { className: T.num }, f0(bc)),
+        h("td", { className: T.num }, f0(tinh)),
+        h("td", { className: T.td }, bc == null || tinh == null ? h("span", { className: "text-slate-400" }, "—") : lech ? h(UI.Badge, { tone: "red" }, "Lệch") : h(UI.Badge, { tone: "green" }, "Khớp")));
+    };
+    const nhomRows = (bcOf, tinhOf) => ["A0", "A1", "A2", "A3", "A4", "tong"].map((g) => line(g === "tong" ? "Tổng dư nợ" : "Nhóm " + g, bcOf(g), tinhOf(g)));
+    const bbbgLabel = "Dư nợ chưa có BBBG/ĐCCN (chưa gồm CTTM)";
+    const sl = (n) => n.toLocaleString("vi-VN");
+
+    // Bảng đối chiếu + thẻ số theo loại file
+    const chiTiet = () => {
+      if (laBC) {
+        const sys = (check && check.exists && check.doi_chieu && check.doi_chieu.tinh_lai) || null;
+        return [
+          h("div", { key: "c", className: "grid grid-cols-2 gap-3 md:grid-cols-4" },
+            h(UI.StatCard, { label: "KỲ BÁO CÁO", value: fmtKyLabel(parsed.ky), sub: parsed.co.bc ? "Ngày BC " + fmtDate(parsed.ngay_bao_cao) : "File không có sheet BC" }),
+            h(UI.StatCard, { label: "DÒNG HÀNG VAY", value: parsed.co.hang_vay ? sl(parsed.hang_vay.length) : "—", sub: parsed.co.hang_vay ? null : "File không có sheet hàng vay" }),
+            h(UI.StatCard, { label: "KH × NV CÓ THU TRONG THÁNG", value: parsed.co.thu_tien ? sl(parsed.thu_tien.length) : "—", sub: parsed.co.thu_tien ? null : "File không có sheet thu tiền" }),
+            h(UI.StatCard, { label: "MỤC I BIẾN ĐỘNG", value: parsed.bien_dong && parsed.bien_dong.length ? parsed.bien_dong.length + " dòng" : "—" })),
+          h("table", { key: "t", className: T.table + " max-w-2xl" },
+            h("thead", null, h("tr", { className: T.headRow }, ["Chỉ tiêu (triệu đồng)", "Sheet BC", sys ? "Công nợ đang có trên hệ thống" : "Công nợ (chưa nạp)", ""].map((x, i) => h("th", { key: i, className: T.th(i === 1 || i === 2) }, x)))),
+            h("tbody", null,
+              dc.ky ? nhomRows((g) => dc.ky[g], (g) => (sys ? sys[g] : null)) : null,
+              dc.chua_bbbg != null ? line(bbbgLabel, dc.chua_bbbg, sys ? sys.chua_bbbg : null) : null,
+              parsed.co.hang_vay ? line("Hàng vay chưa xuất HĐ (sheet BC / chi tiết trong file)", dc.hang_vay, dc.hang_vay_tinh_lai) : null)),
+        ];
+      }
+      const full = duBo(parsed);
+      const coTruoc = parsed.kys.includes(parsed.ky_truoc);
+      return [
+        h("div", { key: "c", className: "grid grid-cols-2 gap-3 md:grid-cols-5" },
+          h(UI.StatCard, { label: "KỲ BÁO CÁO", value: fmtKyLabel(parsed.ky), sub: parsed.co.bc ? "Ngày BC " + fmtDate(parsed.ngay_bao_cao) : "Không có sheet BC" }),
+          h(UI.StatCard, { label: "KỲ SO SÁNH", value: fmtKyLabel(parsed.ky_truoc), sub: coTruoc ? "Số trong file" : "Số đã nạp của kỳ " + fmtKyLabel(parsed.ky_truoc) }),
+          h(UI.StatCard, { label: "DÒNG HÓA ĐƠN", value: sl(parsed.cong_no.filter((r) => [parsed.ky, parsed.ky_truoc].includes(r.ky)).length) }),
+          full ? h(UI.StatCard, { label: "DÒNG HÀNG VAY", value: sl(parsed.hang_vay.length) })
+            : h(UI.StatCard, { label: "HÀNG VAY, THU TIỀN", value: check && check.bao_cao ? "Giữ" : "Chưa có", sub: check && check.bao_cao ? "Dữ liệu đang có của kỳ" : "Nạp loại \"Báo cáo bổ sung\" sau" }),
+          full ? h(UI.StatCard, { label: "KH × NV CÓ THU TRONG THÁNG", value: sl(parsed.thu_tien.length) } ) : null),
+        parsed.co.bc
+          ? h("table", { key: "t", className: T.table + " max-w-2xl" },
+            h("thead", null, h("tr", { className: T.headRow }, ["Chỉ tiêu (triệu đồng)", "Sheet BC", "Tính từ chi tiết", ""].map((x, i) => h("th", { key: i, className: T.th(i === 1 || i === 2) }, x)))),
+            h("tbody", null,
+              nhomRows((g) => dc.ky && dc.ky[g], (g) => dc.tinh_lai[g]),
+              line(bbbgLabel, dc.chua_bbbg, dc.tinh_lai.chua_bbbg),
+              full && parsed.co.hang_vay ? line("Hàng vay chưa xuất HĐ", dc.hang_vay, dc.hang_vay_tinh_lai) : null))
+          : h("table", { key: "t", className: T.table + " max-w-md" },
+            h("thead", null, h("tr", { className: T.headRow }, ["Chỉ tiêu (triệu đồng)", "Tính từ chi tiết"].map((x, i) => h("th", { key: i, className: T.th(i === 1) }, x)))),
+            h("tbody", null, [["Nhóm A0", "A0"], ["Nhóm A1", "A1"], ["Nhóm A2", "A2"], ["Nhóm A3", "A3"], ["Nhóm A4", "A4"], ["Tổng dư nợ", "tong"],
+              [bbbgLabel + (parsed.suy_nhom_b ? " *" : ""), "chua_bbbg"]].map(([label, k]) =>
+              h("tr", { key: k }, h("td", { className: T.td }, label), h("td", { className: T.num }, f0(dc.tinh_lai[k])))))),
+        !parsed.co.bc && parsed.suy_nhom_b && h("div", { key: "n", className: "text-[12px] text-slate-500" },
+          "* File không có cột \"CN nhóm B\": suy từ cột BBBG — CTCH không tính; ngành khác tính khi BBBG không ghi \"Có BBBG\"."),
+      ];
     };
 
-    return h(UI.Panel, { title: "1. Nạp file công nợ kế toán gửi", subtitle: "File .xlsb dạng \"KNK_Báo cáo công nợ Txx.yyyy\" · đọc ngay trên trình duyệt, đối chiếu số trước khi tải lên" },
+    const warns = parsed ? (laBC ? parsed.warnings_bc : [...parsed.warnings, ...(duBo(parsed) ? parsed.warnings_bc : [])]) : [];
+    const canhBao = parsed && check && (laBC ? (check.khoa || check.bao_cao) : check.exists);
+    const canConfirm = parsed && check && (laBC ? !!check.bao_cao : check.exists);
+    const label = laBC
+      ? (check && check.bao_cao ? "Thay hàng vay, thu tiền " : "Nạp hàng vay, thu tiền ") + fmtKyLabel(parsed && parsed.ky)
+      : check && check.exists ? "Thay thế dữ liệu " + fmtKyLabel(parsed && parsed.ky) : "Nạp lên hệ thống";
+
+    return h(UI.Panel, { title: "1. Nạp file kế toán gửi", subtitle: "Chọn loại file, rồi chọn file .xlsb · đọc ngay trên trình duyệt, đối chiếu số trước khi tải lên" },
       h("div", { className: "flex flex-col gap-3 p-4" },
+        h("div", { className: "flex flex-col gap-1.5" },
+          LOAI.map((o) => h("label", { key: o.id, className: "flex cursor-pointer items-start gap-2 text-[13px]" + (busy ? " pointer-events-none opacity-60" : "") },
+            h("input", { type: "radio", name: "loai-nap", className: "mt-0.5", checked: loai === o.id, disabled: busy,
+              onChange: () => { setLoai(o.id); reset(); setError(null); setDone(null); } }),
+            h("span", null, h("b", null, o.label), h("span", { className: "text-slate-500" }, " — " + o.hint))))),
         h("label", { className: btn.primary + " w-fit cursor-pointer" + (busy ? " pointer-events-none opacity-50" : "") },
           h(UI.I.Upload, { size: 14 }), "Chọn file…",
           h("input", { type: "file", accept: ".xlsb,.xlsx,.xlsm", className: "hidden", onChange: onFile, disabled: busy })),
@@ -92,29 +185,47 @@
         error && h(UI.ErrorBox, null, error),
         done && h("div", { className: "flex items-center gap-1.5 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-[13px] text-green-800" }, h(UI.I.Check, { size: 14 }), done),
         parsed && h("div", { className: "flex flex-col gap-3" },
-          h("div", { className: "grid grid-cols-2 gap-3 md:grid-cols-5" },
-            h(UI.StatCard, { label: "KỲ BÁO CÁO", value: fmtKyLabel(parsed.ky), sub: "Ngày BC " + fmtDate(parsed.ngay_bao_cao) }),
-            h(UI.StatCard, { label: "KỲ SO SÁNH", value: fmtKyLabel(parsed.ky_truoc) }),
-            h(UI.StatCard, { label: "DÒNG HÓA ĐƠN", value: parsed.cong_no.filter((r) => [parsed.ky, parsed.ky_truoc].includes(r.ky)).length.toLocaleString("vi-VN") }),
-            h(UI.StatCard, { label: "DÒNG HÀNG VAY", value: parsed.hang_vay.length.toLocaleString("vi-VN") }),
-            h(UI.StatCard, { label: "KH × NV CÓ THU TRONG THÁNG", value: parsed.thu_tien.length.toLocaleString("vi-VN") })),
-          h("table", { className: T.table + " max-w-2xl" },
-            h("thead", null, h("tr", { className: T.headRow }, ["Chỉ tiêu (triệu đồng)", "Sheet BC", "Tính từ chi tiết", ""].map((x, i) => h("th", { key: i, className: T.th(i === 1 || i === 2) }, x)))),
-            h("tbody", null,
-              ["A0", "A1", "A2", "A3", "A4", "tong"].map((g) => line(g === "tong" ? "Tổng dư nợ" : "Nhóm " + g, dc.ky && dc.ky[g], dc.tinh_lai[g])),
-              line("Dư nợ chưa có BBBG/ĐCCN (chưa gồm CTTM)", dc.chua_bbbg, dc.tinh_lai.chua_bbbg),
-              line("Hàng vay chưa xuất HĐ", dc.hang_vay, dc.hang_vay_tinh_lai))),
-          parsed.warnings.length > 0 && h("div", { className: "rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800" },
-            h("b", null, "Cảnh báo:"), h("ul", { className: "ml-4 list-disc" }, parsed.warnings.map((w) => h("li", { key: w }, w)))),
-          check && check.exists && h(ThayThe, { parsed, check, confirmed, setConfirmed }),
+          chiTiet(),
+          warns.length > 0 && h("div", { className: "rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800" },
+            h("b", null, "Cảnh báo:"), h("ul", { className: "ml-4 list-disc" }, warns.map((w) => h("li", { key: w }, w)))),
+          !laBC && parsed.loai_tru_ky_truoc && parsed.loai_tru_ky_truoc.length > 0 && h("details", { className: "rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] text-blue-900" },
+            h("summary", { className: "cursor-pointer" },
+              h("b", null, parsed.loai_tru_ky_truoc.length + " hóa đơn không lên báo cáo"),
+              " (" + fmtTr(parsed.loai_tru_ky_truoc.reduce((t, r) => t + r.con_no, 0), 1) + " tr): kỳ " + fmtKyLabel(parsed.ky_truoc)
+                + " đã đánh \"Không lên báo cáo công nợ\", file này không có cột đó nên loại tiếp theo mã KH + số hóa đơn. Số ở bảng trên đã trừ."),
+            h("table", { className: T.table + " mt-2 bg-white" },
+              h("thead", null, h("tr", { className: T.headRow }, ["Khách hàng", "Sale", "Số HĐ", "Nhóm", "Còn nợ (tr)", "Ghi chú kỳ trước"].map((x, i) => h("th", { key: x, className: T.th(i === 4) }, x)))),
+              h("tbody", null, parsed.loai_tru_ky_truoc.map((r, i) => h("tr", { key: i, className: T.row(i) },
+                h("td", { className: T.td }, r.ten_kh || r.ma_kh), h("td", { className: T.td }, r.ten_nv), h("td", { className: T.td }, r.so_hd || "—"),
+                h("td", { className: T.td }, r.nhom_no), h("td", { className: T.num }, fmtTr(r.con_no, 1)), h("td", { className: T.td }, r.note || "—")))))),
+          laBC && check && !check.exists && h("div", { className: "rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] text-blue-800" },
+            "Kỳ " + fmtKyLabel(parsed.ky) + " chưa có dữ liệu công nợ: hàng vay, thu tiền được lưu và sẽ hiện khi nạp file dữ liệu công nợ của kỳ này."),
+          canhBao && (laBC ? h(ThayTheBC, { parsed, check, confirmed, setConfirmed }) : h(ThayThe, { parsed, check, confirmed, setConfirmed, full: duBo(parsed) })),
           h("div", { className: "flex gap-2" },
-            h("button", { type: "button", disabled: busy || (check && check.exists && (check.khoa || !confirmed)), onClick: upload, className: btn.primary },
-              h(UI.I.Upload, { size: 14 }), check && check.exists ? "Thay thế dữ liệu " + fmtKyLabel(parsed.ky) : "Nạp lên hệ thống"),
-            h("button", { type: "button", disabled: busy, onClick: () => { setParsed(null); setCheck(null); setConfirmed(false); }, className: btn.secondary }, "Huỷ")))));
+            h("button", { type: "button", disabled: busy || (check && check.khoa) || (canConfirm && !confirmed), onClick: upload, className: btn.primary },
+              h(UI.I.Upload, { size: 14 }), label),
+            h("button", { type: "button", disabled: busy, onClick: reset, className: btn.secondary }, "Huỷ")))));
+  }
+
+  // Cảnh báo khi kỳ đã có hàng vay / thu tiền (nạp loại "Báo cáo bổ sung").
+  function ThayTheBC({ parsed, check, confirmed, setConfirmed }) {
+    if (check.khoa) {
+      return h("div", { className: "rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-800" },
+        h("b", null, "Kỳ " + fmtKyLabel(parsed.ky) + " đã khoá. "), "Muốn nạp lại: bỏ tick \"Khoá\" của kỳ này ở mục 2 bên dưới, rồi chọn lại file.");
+    }
+    const b = check.bao_cao, sd = (b && b.so_dong) || {};
+    return h("div", { className: "flex flex-col gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-[13px] text-amber-900" },
+      h("div", null, h("b", null, "Kỳ " + fmtKyLabel(parsed.ky) + " đã có hàng vay, thu tiền"),
+        " (nạp " + (b.created_at ? new Date(b.created_at).toLocaleString("vi-VN") : "?") + " bởi " + (b.created_by || "?") + (b.file_name ? ", file \"" + b.file_name + "\"" : "") + "; "
+        + (sd.hang_vay != null ? sd.hang_vay.toLocaleString("vi-VN") + " dòng hàng vay, " : "") + (sd.thu_tien != null ? sd.thu_tien.toLocaleString("vi-VN") + " dòng thu tiền" : "") + "). ",
+        "Nạp tiếp sẽ thay hàng vay, thu tiền, mục I của kỳ này bằng file mới. Số công nợ và giải trình giữ nguyên."),
+      h("label", { className: "flex items-center gap-2 font-medium" },
+        h("input", { type: "checkbox", checked: confirmed, onChange: (e) => setConfirmed(e.target.checked) }),
+        "Tôi đã kiểm tra, thay hàng vay, thu tiền kỳ " + fmtKyLabel(parsed.ky) + " bằng file mới"));
   }
 
   // Cảnh báo khi kỳ đã có dữ liệu: so số cũ/mới, giải trình sẽ bị ẩn hoặc cần cập nhật.
-  function ThayThe({ parsed, check, confirmed, setConfirmed }) {
+  function ThayThe({ parsed, check, confirmed, setConfirmed, full }) {
     const NHOM_GT = D.nhomGt(parsed.ky), L = D.gtLabel(parsed.ky);
     const SEP = "\u0001";
     const cur = parsed.cong_no.filter((r) => r.ky === parsed.ky && !r.loai_tru);
@@ -145,7 +256,7 @@
     const n = parsed.doi_chieu.tinh_lai;
     const rows = [["Nhóm A0", "A0"], ["Nhóm A1", "A1"], ["Nhóm A2", "A2"], ["Nhóm A3", "A3"], ["Nhóm A4", "A4"], ["Tổng dư nợ", "tong"], ["Chưa có BBBG/ĐCCN (chưa gồm CTTM)", "chua_bbbg"]]
       .map(([label, key]) => ({ label, old: o[key], neu: n[key] }));
-    rows.push({ label: "Hàng vay chưa xuất HĐ", old: check.doi_chieu && check.doi_chieu.hang_vay_tinh_lai, neu: parsed.doi_chieu.hang_vay_tinh_lai });
+    if (full) rows.push({ label: "Hàng vay chưa xuất HĐ", old: check.doi_chieu && check.doi_chieu.hang_vay_tinh_lai, neu: parsed.doi_chieu.hang_vay_tinh_lai });
     const f0 = (v) => (v == null ? "—" : Math.round(v).toLocaleString("vi-VN"));
 
     if (check.khoa) {
@@ -155,7 +266,9 @@
     return h("div", { className: "flex flex-col gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-[13px] text-amber-900" },
       h("div", null, h("b", null, "Kỳ " + fmtKyLabel(parsed.ky) + " đã có dữ liệu"),
         " (nạp " + (check.imported_at ? new Date(check.imported_at).toLocaleString("vi-VN") : "?") + " bởi " + (check.imported_by || "?") + (check.file_name ? ", file \"" + check.file_name + "\"" : "") + "). ",
-        "Nạp tiếp sẽ thay toàn bộ số liệu kỳ này (gồm số kỳ trước dùng để so sánh). Số cũ bị xoá, không khôi phục được trừ khi nạp lại file cũ. Giải trình đã nhập được giữ."),
+        full ? "Nạp tiếp sẽ thay toàn bộ số liệu kỳ này (gồm số kỳ trước dùng để so sánh, hàng vay, thu tiền). "
+          : "Nạp tiếp sẽ thay số công nợ kỳ này; hàng vay, thu tiền, mục I đang có được giữ. ",
+        "Số cũ bị xoá, không khôi phục được trừ khi nạp lại file cũ. Giải trình đã nhập được giữ."),
       h("table", { className: T.table + " max-w-2xl bg-white" },
         h("thead", null, h("tr", { className: T.headRow }, ["Chỉ tiêu (triệu đồng)", "Đang có", "File mới", "Chênh lệch"].map((x, i) => h("th", { key: x, className: T.th(i > 0) }, x)))),
         h("tbody", null, rows.map((r) => {

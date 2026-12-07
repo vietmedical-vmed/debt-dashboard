@@ -193,7 +193,13 @@
         const meta = kyRow(p.ky); if (!meta) err("not_found");
         const kys = [p.ky, meta.ky_truoc];
         const cache = new Map(); const nh = (nv, ky) => { const ck = ky + "|" + nv; if (!cache.has(ck)) cache.set(ck, nhomOf(nv, ky)); return cache.get(ck); };
-        const all = agg((S.cong_no[meta.import_id] || []).filter((r) => kys.includes(r.ky))).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv, r.ky) }));
+        let cn = (S.cong_no[meta.import_id] || []).filter((r) => kys.includes(r.ky));
+        // File dữ liệu công nợ (từ T11/2026) không có kỳ trước → lấy từ batch của kỳ trước (giống debt-api).
+        const prevK = meta.ky_truoc && S.ky[meta.ky_truoc];
+        if (meta.ky_truoc && !cn.some((r) => r.ky === meta.ky_truoc) && prevK && prevK.import_id)
+          cn = [...(S.cong_no[prevK.import_id] || []).filter((r) => r.ky === meta.ky_truoc), ...cn];
+        const bcId = meta.import_bc_id || meta.import_id;
+        const all = agg(cn).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv, r.ky) }));
         const aggV = all.filter((r) => canSee(P, r));
         const ukr = (r) => uk(r.ma_kh, r.nganh_hang, r.nhom_gt);
         const unitNhom = new Map(aggV.map((r) => [ukr(r), r.nhom_gt]));
@@ -203,8 +209,8 @@
         return {
           ok: true, meta: P.all ? meta : { ...meta, bien_dong: null, doi_chieu: null },
           agg: aggV,
-          hang_vay: (S.hang_vay[meta.import_id] || []).filter((r) => canSee(P, r)),
-          thu_tien: (S.thu_tien[meta.import_id] || []).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv, r.ky) })).filter((r) => canSee(P, r)),
+          hang_vay: (S.hang_vay[bcId] || []).filter((r) => canSee(P, r)),
+          thu_tien: (S.thu_tien[bcId] || []).map((r) => ({ ...r, nhom_gt: nh(r.ten_nv, r.ky) })).filter((r) => canSee(P, r)),
           giai_trinh: S.giai_trinh.filter((g) => kys.includes(g.ky) && unitNhom.has(uk(g.ma_kh, g.nganh_hang, g.nhom_gt))).map((g) => {
             const k = uk(g.ma_kh, g.nganh_hang, g.nhom_gt);
             const rows = all.filter((r) => ukr(r) === k);
@@ -219,7 +225,7 @@
           can_edit_keys: P.role === "admin" || P.role === "manager" ? null : [...unitNhom.entries()].filter(([k, nhom]) => canEditNhom(P, u.username, nhom, unitMine.has(k))).map(([k]) => k),
           nhom_label: label,
           phe_duyet: PHE_DUYET,
-          ps_dir: [...new Set([...aggV, ...(S.hang_vay[meta.import_id] || []).filter((r) => canSee(P, r))].map((r) => r.ten_nv))].map((nv) => {
+          ps_dir: [...new Set([...aggV, ...(S.hang_vay[bcId] || []).filter((r) => canSee(P, r))].map((r) => r.ten_nv))].map((nv) => {
             const d = dir().find((x) => norm(x.ten_ps) === norm(nv));
             return { ten_nv: nv, bu: d ? d.bu : null, bu_code: d ? d.bu_code : null, team: d ? d.team : null, area: d ? d.area : null };
           }),
@@ -291,8 +297,14 @@
       case "import_check": {
         if (!P.canImport) err("forbidden");
         const k = S.ky[p.ky];
-        if (!k || !k.import_id) return { ok: true, exists: false };
-        return { ok: true, exists: true, khoa: !!k.khoa, imported_at: k.imported_at, imported_by: k.imported_by, file_name: k.file_name || null,
+        const pk = p.ky_truoc && S.ky[p.ky_truoc];
+        const loai_tru_truoc = pk && pk.import_id ? (S.cong_no[pk.import_id] || []).filter((r) => r.ky === p.ky_truoc && r.loai_tru)
+          .map((r) => ({ ma_kh: r.ma_kh, so_hd: r.so_hd, note: r.note || null })) : [];
+        if (!k) return { ok: true, exists: false, loai_tru_truoc };
+        const bcB = S.batches[k.import_bc_id || k.import_id];
+        const coBc = !!k.import_bc_id || !!(bcB && bcB.so_dong && (bcB.so_dong.hang_vay || bcB.so_dong.thu_tien));
+        return { ok: true, exists: !!k.import_id, khoa: !!k.khoa, loai_tru_truoc,
+          bao_cao: coBc ? { file_name: bcB.file_name || null, created_at: bcB.created_at || null, created_by: bcB.created_by || null, so_dong: bcB.so_dong || null } : null, imported_at: k.imported_at, imported_by: k.imported_by, file_name: k.file_name || null,
           doi_chieu: k.doi_chieu, giai_trinh: S.giai_trinh.filter((g) => g.ky === p.ky),
           nhom_by_nv: Object.fromEntries(dir().map((d) => [norm(d.ten_ps), nhomOf(d.ten_ps, p.ky)])) };
       }
@@ -300,13 +312,14 @@
         if (!P.canImport) err("forbidden");
         if (S.ky[p.ky] && S.ky[p.ky].khoa) err("ky_da_khoa");
         const id = "b" + S.seq++;
-        S.batches[id] = { id, ky: p.ky, trang_thai: "dang_nap" };
+        S.batches[id] = { id, ky: p.ky, loai: p.loai === "bao_cao" ? "bao_cao" : "cong_no", trang_thai: "dang_nap", file_name: p.file_name || null, created_by: u.username, created_at: now() };
         S.cong_no[id] = []; S.hang_vay[id] = []; S.thu_tien[id] = [];
         return { ok: true, import_id: id };
       }
       case "import_rows": {
         if (!P.canImport) err("forbidden");
         const b = S.batches[p.import_id]; if (!b || b.trang_thai !== "dang_nap") err("batch_khong_hop_le");
+        if (b.loai === "bao_cao" && p.table === "cong_no") err("bad_payload");
         S[p.table][p.import_id].push(...p.rows);
         return { ok: true, inserted: p.rows.length };
       }
@@ -315,14 +328,31 @@
         const b = S.batches[p.import_id]; if (!b) err("batch_khong_hop_le");
         const old = S.ky[b.ky];
         if (old && old.khoa) err("ky_da_khoa");
-        if (old && old.import_id && old.import_id !== b.id) { delete S.cong_no[old.import_id]; delete S.hang_vay[old.import_id]; delete S.thu_tien[old.import_id]; delete S.batches[old.import_id]; }
-        b.trang_thai = "xong";
+        // Giống debt-api import_commit: bao_cao chỉ thay hàng vay / thu tiền; cong_no file mới chỉ thay công nợ.
         const m = p.meta || {};
-        S.ky[b.ky] = { ky: b.ky, ky_truoc: m.ky_truoc, ngay_bao_cao: m.ngay_bao_cao, han_giai_trinh: old ? old.han_giai_trinh : null, khoa: old ? old.khoa : false,
-          import_id: b.id, bien_dong: m.bien_dong, doi_chieu: m.doi_chieu, imported_by: u.username, imported_at: now() };
+        const laBC = b.loai === "bao_cao", du = !laBC && !!m.co_bao_cao;
+        const cnId = laBC ? (old && old.import_id) || null : b.id;
+        let bcId = laBC || du ? b.id : (old && old.import_bc_id) || null;
+        if (!laBC && !du && !bcId && old && old.import_id) {
+          const ob = S.batches[old.import_id];
+          if (ob && ob.so_dong && (ob.so_dong.hang_vay || ob.so_dong.thu_tien)) bcId = old.import_id;
+        }
+        b.trang_thai = "xong"; b.so_dong = p.so_dong || null;
+        const keep = new Set([b.id, cnId, bcId].filter(Boolean));
+        for (const id of Object.keys(S.batches)) {
+          if (S.batches[id].ky === b.ky && !keep.has(id)) { delete S.cong_no[id]; delete S.hang_vay[id]; delete S.thu_tien[id]; delete S.batches[id]; }
+        }
+        if (bcId && cnId && bcId !== cnId) { S.cong_no[bcId] = []; S.hang_vay[cnId] = []; S.thu_tien[cnId] = []; }
+        S.ky[b.ky] = { ky: b.ky, ky_truoc: laBC ? (old && old.ky_truoc) || m.ky_truoc : m.ky_truoc,
+          ngay_bao_cao: laBC || du ? m.ngay_bao_cao || (old && old.ngay_bao_cao) || null : (old && old.ngay_bao_cao) || m.ngay_bao_cao,
+          han_giai_trinh: old ? old.han_giai_trinh : null, khoa: old ? old.khoa : false,
+          import_id: cnId, import_bc_id: bcId && bcId !== cnId ? bcId : null,
+          bien_dong: laBC || du ? m.bien_dong || (old && old.bien_dong) || null : (old && old.bien_dong) || null,
+          doi_chieu: du ? m.doi_chieu : { ...((old && old.doi_chieu) || {}), ...(m.doi_chieu || {}) },
+          imported_by: u.username, imported_at: now() };
         // Demo: dựng danh mục PS (tài khoản sale = tên không dấu, miền đoán theo khu vực).
         const known = new Set(dir().map((d) => d.ten_ps));
-        S.dm_ps = [...dir(), ...buildDir(S.cong_no[b.id].filter((r) => r.ky === b.ky && !known.has(r.ten_nv)))];
+        S.dm_ps = [...dir(), ...buildDir((S.cong_no[b.id] || []).filter((r) => r.ky === b.ky && !known.has(r.ten_nv)))];
         await save(S);
         return { ok: true };
       }
@@ -341,7 +371,7 @@
       case "list_sale_map": {
         if (P.role !== "admin") err("forbidden");
         const latest = Object.values(S.ky).sort((a, b) => b.ky.localeCompare(a.ky))[0];
-        const names = latest ? [...new Set([...(S.cong_no[latest.import_id] || []), ...(S.hang_vay[latest.import_id] || [])].map((r) => r.ten_nv))].sort() : [];
+        const names = latest ? [...new Set([...(S.cong_no[latest.import_id] || []), ...(S.hang_vay[latest.import_bc_id || latest.import_id] || [])].map((r) => r.ten_nv))].sort() : [];
         const all = [...Object.values(USERS), ...dir().map((d) => ({ username: d.ps, ho_ten: d.ten_ps, role: "ps", bu: d.bu_code, scope: d.ps }))];
         const users = all.map((x) => ({ username: x.username, ho_va_ten: x.ho_ten, role: x.role, bu: x.bu }));
         const auto = {};
