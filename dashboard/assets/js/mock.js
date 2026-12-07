@@ -5,7 +5,7 @@
 //   admin        → admin (nạp file, cấu hình, duyệt tất cả)
 //   quanly       → manager (xem + duyệt tất cả)
 //   am_bac, am_nam → area_manager Miền Bắc / Miền Nam, mọi ngành (người giải trình)
-//   <tên không dấu, liền> của sale, ví dụ "nguyenthiduyen" → ps (chỉ xem KH của mình)
+//   <tên không dấu, liền> của sale, ví dụ "nguyenthiduyen" → ps (xem + giải trình KH của mình)
 // Danh mục PS (dm_ps) demo tự dựng khi nạp file: miền đoán theo cột Khu vực.
 (function () {
   if (!window.DEBT_CONFIG.DEMO) return;
@@ -147,7 +147,8 @@
     const am = amUsers().map((x) => x.username).sort().find((un) => perm(USERS[un]).p.amNv.has(n));
     return am ? "am:" + am : "nv:" + n;
   }
-  const canEditNhom = (p, me, nhom) => p.role === "admin" || p.role === "manager"
+  // mine = đơn vị có KH của chính sale đang xem: sale sửa được cả đơn vị "am:" (giống debt-api, 2026-12-07)
+  const canEditNhom = (p, me, nhom, mine) => p.role === "admin" || p.role === "manager" || !!mine
     || (nhom.startsWith("am:") && p.role === "area_manager" && nhom.slice(3) === me)
     || (nhom.startsWith("nv:") && p.selfNv.has(nhom.slice(3)));
   const canEdit = (p, nv) => p.role === "admin" || p.role === "manager" || p.amNv.has(norm(nv)) || p.selfNv.has(norm(nv));
@@ -181,7 +182,7 @@
 
     switch (action) {
       case "whoami":
-        return { ok: true, user: u, permission: { all: P.all, bu: P.bu, giaiTrinh: P.amNv.size > 0 || P.role === "admin", canImport: P.canImport, approveAll: P.approveAll } };
+        return { ok: true, user: u, permission: { all: P.all, bu: P.bu, giaiTrinh: P.amNv.size > 0 || P.myNv.size > 0 || P.role === "admin", canImport: P.canImport, approveAll: P.approveAll } };
       case "list_ky":
         return { ok: true, rows: Object.values(S.ky).filter((k) => k.import_id).sort((a, b) => b.ky.localeCompare(a.ky))
           .map((k) => (P.all ? k : { ...k, bien_dong: null, doi_chieu: null })) };
@@ -193,6 +194,7 @@
         const aggV = all.filter((r) => canSee(P, r));
         const ukr = (r) => uk(r.ma_kh, r.nganh_hang, r.nhom_gt);
         const unitNhom = new Map(aggV.map((r) => [ukr(r), r.nhom_gt]));
+        const unitMine = new Set(aggV.filter((r) => P.myNv.has(norm(r.ten_nv))).map(ukr));
         const label = {};
         for (const nhom of new Set(unitNhom.values())) label[nhom] = nhom.startsWith("am:") ? (USERS[nhom.slice(3)] || {}).ho_ten || nhom.slice(3) : (all.find((r) => r.nhom_gt === nhom) || {}).ten_nv || nhom.slice(3);
         return {
@@ -211,7 +213,7 @@
             const cap = g.ky === p.ky && (thieu || (g.du_no_qua_han != null && Math.abs(qh - g.du_no_qua_han) > Math.max(10e6, 0.1 * Math.abs(g.du_no_qua_han))));
             return full ? { ...g, _can_cap_nhat: cap } : { ...g, du_no_qua_han: null, ten_nv: null, _can_cap_nhat: cap };
           }),
-          can_edit_keys: P.role === "admin" || P.role === "manager" ? null : [...unitNhom.entries()].filter(([, nhom]) => canEditNhom(P, u.username, nhom)).map(([k]) => k),
+          can_edit_keys: P.role === "admin" || P.role === "manager" ? null : [...unitNhom.entries()].filter(([k, nhom]) => canEditNhom(P, u.username, nhom, unitMine.has(k))).map(([k]) => k),
           nhom_label: label,
           phe_duyet: PHE_DUYET,
           ps_dir: [...new Set([...aggV, ...(S.hang_vay[meta.import_id] || []).filter((r) => canSee(P, r))].map((r) => r.ten_nv))].map((nv) => {
@@ -237,7 +239,7 @@
         const rowsAll = (S.cong_no[meta.import_id] || []).filter((r) => r.ky === p.ky && r.ma_kh === p.ma_kh && r.nganh_hang === p.nganh_hang && !r.loai_tru && nhomOf(r.ten_nv) === p.nhom_gt);
         if (!rowsAll.length) err("not_found");
         const nvs = [...new Set(rowsAll.map((r) => r.ten_nv))].sort();
-        if (!canEditNhom(P, u.username, p.nhom_gt)) err("forbidden");
+        if (!canEditNhom(P, u.username, p.nhom_gt, rowsAll.some((r) => P.myNv.has(norm(r.ten_nv))))) err("forbidden");
         let cur = S.giai_trinh.find((g) => g.ky === p.ky && g.ma_kh === p.ma_kh && g.nganh_hang === p.nganh_hang && g.nhom_gt === p.nhom_gt);
         if (PHE_DUYET && cur && !["nhap", "tra_lai"].includes(cur.trang_thai)) err("da_gui_khong_sua");
         if (!PHE_DUYET) p = { ...p, submit: true };

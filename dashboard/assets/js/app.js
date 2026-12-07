@@ -106,7 +106,7 @@
     if (checking) return h("div", { className: "flex min-h-screen items-center justify-center text-sm text-slate-500" }, "Đang kiểm tra phiên đăng nhập…");
     if (!user) return h(React.Fragment, null,
       DEMO && h("div", { className: "fixed left-0 right-0 top-0 z-50 bg-amber-400 px-4 py-1 text-center text-[12px] font-semibold text-amber-950" },
-        "DEMO — đăng nhập: admin / quanly / am_bac / am_nam (area manager giải trình), hoặc tên sale viết liền không dấu (vd nguyenthiduyen, chỉ xem) sau khi admin nạp file. Mật khẩu bất kỳ."),
+        "DEMO — đăng nhập: admin / quanly / am_bac / am_nam (area manager giải trình), hoặc tên sale viết liền không dấu (vd nguyenthiduyen, giải trình KH của mình) sau khi admin nạp file. Mật khẩu bất kỳ."),
       h(LoginGate, { onAuth: setUser }));
     return h(Shell, { user, onLogout });
   }

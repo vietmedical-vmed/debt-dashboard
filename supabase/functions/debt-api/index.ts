@@ -7,10 +7,11 @@
 // Phân quyền (role lấy từ shared.users, nằm trong token). Tên NV trong file kế toán = shared.dm_ps.ten_ps.
 //   admin            : xem tất cả, nạp file, cấu hình, duyệt tất cả, sửa giải trình mọi KH
 //   manager          : xem tất cả, duyệt tất cả
-//   area_manager     : NGƯỜI GIẢI TRÌNH CHÍNH — xem + giải trình KH của các PS mình phụ trách
+//   area_manager     : xem + giải trình KH của các PS mình phụ trách
 //                      (dm_ps cùng bu_code với users.bu, area thuộc users.scope / users.mien)
 //   product_manager  : xem theo ngành hàng (users.bu: chcs/thnk/cttm, "all" = tất cả)
-//   ps (và role khác): chỉ xem KH của mình — dm_ps.ps = users.scope (hoặc username), hoặc dm_ps.ten_ps = họ tên
+//   ps (và role khác): xem KH của mình — dm_ps.ps = users.scope (hoặc username), hoặc dm_ps.ten_ps = họ tên.
+//                      Từ 2026-12-07 sửa được giải trình của mọi đơn vị có KH của mình (cùng đơn vị với area manager).
 // sale_map (màn Quản trị) bổ sung: gắn tay tài khoản cho tên NV không có trong dm_ps; chỉ định người duyệt riêng.
 
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -335,9 +336,11 @@ function nhomOf(cov: Map<string, string[]>, nv: unknown) {
   const a = cov.get(normName(nv));
   return a && a.length ? "am:" + [...a].sort()[0] : "nv:" + normName(nv);
 }
-// Người giải trình của 1 nhóm: admin, manager; area manager của nhóm; sale tự giải trình (nhóm của chính mình).
-function canEditNhom(p: Perm, me: string, nhom: string) {
+// Người giải trình của 1 đơn vị: admin, manager; area manager của nhóm; sale có KH trong đơn vị
+// (mine = đơn vị có dòng của chính sale đó; từ 2026-12-07 sale sửa được cả đơn vị "am:").
+function canEditNhom(p: Perm, me: string, nhom: string, mine = false) {
   if (p.role === "admin" || p.role === "manager") return true;
+  if (mine) return true;
   if (nhom.startsWith("am:")) return p.role === "area_manager" && !AM_EXCLUDE.has(me) && nhom.slice(3) === me;
   if (nhom.startsWith("nv:")) return p.selfNv.has(nhom.slice(3));
   return false;
@@ -361,7 +364,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
     case "whoami":
       return {
         user: { username: s.username, ho_ten: s.ho_ten, role: s.role, bu: s.bu, mien: s.mien },
-        permission: { all: perm.all, bu: perm.bu, giaiTrinh: perm.amNv.size > 0 || perm.selfNv.size > 0 || perm.all, canImport: perm.canImport, approveAll: perm.approveAll },
+        permission: { all: perm.all, bu: perm.bu, giaiTrinh: perm.amNv.size > 0 || perm.myNv.size > 0 || perm.all, canImport: perm.canImport, approveAll: perm.approveAll },
       };
 
     case "list_ky": {
@@ -410,7 +413,11 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const aggV = agg.filter((r) => canSee(perm, r));
       const uk = (r: any) => unitKey(r.ma_kh, r.nganh_hang, r.nhom_gt);
       const unitNhom = new Map<string, string>();
-      for (const r of aggV) unitNhom.set(uk(r), r.nhom_gt);
+      const unitMine = new Set<string>(); // đơn vị có KH của chính người đang xem (sale)
+      for (const r of aggV) {
+        unitNhom.set(uk(r), r.nhom_gt);
+        if (perm.myNv.has(normName(r.ten_nv))) unitMine.add(uk(r));
+      }
       // Đơn vị thấy trọn (mọi dòng trong phạm vi) → được xem số nợ bắt buộc giải trình lúc lưu; không thì ẩn số đó.
       const unitTotal = new Map<string, number>(), unitVis = new Map<string, number>(), qhFull = new Map<string, number>();
       const qhNhom = new Map<string, Set<string>>(); // đơn vị → các nhóm bắt buộc đang có nợ
@@ -447,7 +454,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         }),
         // null = sửa được tất cả (admin, manager); còn lại: khoá "ma_kh\u0001ngành\u0001nhóm" được giải trình
         can_edit_keys: perm.role === "admin" || perm.role === "manager" ? null
-          : [...unitNhom.entries()].filter(([, nhom]) => canEditNhom(perm, s.username, nhom)).map(([k]) => k),
+          : [...unitNhom.entries()].filter(([k, nhom]) => canEditNhom(perm, s.username, nhom, unitMine.has(k))).map(([k]) => k),
         nhom_label: nhomLabel,
         phe_duyet: PHE_DUYET,
         // BU / team của từng tên NV theo dm_ps (cho bảng tổng hợp theo team)
@@ -492,7 +499,10 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         .filter((r) => nhomOf(cov, r.ten_nv) === nhom);
       if (!all.length) throw new HttpError("not_found", 404);
       const nvs = [...new Set(all.map((r) => r.ten_nv))].sort();
-      if (!canEditNhom(perm, s.username, nhom)) throw new HttpError("forbidden", 403);
+      const mine = all.some((r) => perm.myNv.has(normName(r.ten_nv)));
+      if (!canEditNhom(perm, s.username, nhom, mine)) throw new HttpError("forbidden", 403);
+      // Không thấy trọn đơn vị (vd sale, đơn vị có KH của sale khác) → ẩn số lúc lưu, giữ tích HĐ mình không thấy.
+      const fullSave = perm.all || all.every((r) => canSee(perm, { ten_nv: r.ten_nv, bu: null }));
 
       const { data: cur } = await D().from("giai_trinh").select("*").eq("ky", ky).eq("ma_kh", ma).eq("nganh_hang", nganh).eq("nhom_gt", nhom).maybeSingle();
       if (PHE_DUYET && cur && !["nhap", "tra_lai"].includes(cur.trang_thai)) throw new HttpError("da_gui_khong_sua");
@@ -505,11 +515,25 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       // Hóa đơn đã tích chọn (cùng thứ tự với popup) → server tự cộng lại số tiền dự kiến thu, không tin số client gửi.
       const hdRows = all.filter((r) => HD_GT.includes(r.nhom_no));
       const keys = hdKeys(hdRows);
-      const want = new Set(Array.isArray(f.hd_chon) ? f.hd_chon.slice(0, 2000).map((x: unknown) => String(x).slice(0, 300)) : []);
+      // HĐ người lưu không thấy: giữ nguyên trạng thái tích chọn của bản đang lưu.
+      const hidden = new Set(fullSave ? [] : keys.filter((_, i) => !canSee(perm, { ten_nv: hdRows[i].ten_nv, bu: null })));
+      const keepHidden = (sent: unknown, old: unknown) => [
+        ...(Array.isArray(sent) ? sent : []),
+        ...(Array.isArray(old) ? old.filter((k) => hidden.has(String(k))) : []),
+      ];
+      const want = new Set(keepHidden(f.hd_chon, cur?.theo_nhom ? null : cur?.hd_chon).slice(0, 2000).map((x: unknown) => String(x).slice(0, 300)));
       const chon = keys.filter((k) => want.has(k));
       const soTien = hdRows.reduce((t, r, i) => t + (want.has(keys[i]) ? Number(r.con_no || 0) : 0), 0);
       // Bản mới gửi fields.theo_nhom (giải trình theo từng nhóm nợ); bản cũ gửi ke_hoach / thang_du_kien chung.
-      const tn = f.theo_nhom && typeof f.theo_nhom === "object" ? buildTheoNhom(hdRows, keys, f.theo_nhom, nhomGt(ky)) : null;
+      let tnIn = f.theo_nhom && typeof f.theo_nhom === "object" ? f.theo_nhom : null;
+      if (tnIn && hidden.size) {
+        tnIn = Object.fromEntries(NHOM_ORDER.map((n) => {
+          const sec = tnIn[n] && typeof tnIn[n] === "object" ? tnIn[n] : {};
+          const old = cur?.theo_nhom?.[n]?.hd_chon ?? (cur && !cur.theo_nhom ? cur.hd_chon : null);
+          return [n, { ...sec, hd_chon: keepHidden(sec.hd_chon, old) }];
+        }));
+      }
+      const tn = tnIn ? buildTheoNhom(hdRows, keys, tnIn, nhomGt(ky)) : null;
       const rec: Record<string, unknown> = {
         ky, ma_kh: ma, nganh_hang: nganh, nhom_gt: nhom, ten_nv: nvs.join(", "),
         ten_kh: str(f.ten_kh, 300) ?? all[0]?.ten_kh ?? cur?.ten_kh ?? null,
@@ -532,8 +556,6 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const { data: saved, error } = await D().from("giai_trinh").upsert(rec, { onConflict: "ky,ma_kh,nganh_hang,nhom_gt" }).select("*").single();
       if (error) throw new Error(error.message);
       await D().from("giai_trinh_log").insert({ giai_trinh_id: saved.id, hanh_dong: submit ? "gui" : "luu", noi_dung: rec, nguoi: s.username });
-      // Không thấy trọn cặp (vd area manager, cặp có sale team khác) → ẩn số A2–A4 lúc lưu và danh sách sale.
-      const fullSave = perm.all || all.every((r) => canSee(perm, { ten_nv: r.ten_nv, bu: null }));
       return { row: fullSave ? { ...saved, _can_cap_nhat: false } : { ...saved, du_no_qua_han: null, ten_nv: null, _can_cap_nhat: false } };
     }
 

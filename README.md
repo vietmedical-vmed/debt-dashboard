@@ -43,9 +43,9 @@ Tên NV trong file kế toán = `dm_ps.ten_ps`.
 |---|---|---|---|
 | admin | Tất cả | Mọi KH (thay khi chưa có area manager) | Tất cả · nạp file · cấu hình |
 | manager | Tất cả | Mọi KH | Tất cả |
-| area_manager | KH của các PS phụ trách: `dm_ps.bu_code` thuộc `users.bu`, `dm_ps.area` thuộc `users.scope` (tên miền; trống thì lấy `users.mien` MB/MN/BOTH). Miền nào BU có > 1 team Active (vd CH&CS Miền Nam) thì chỉ team của AM: team trên dòng `dm_ps` của chính AM, hoặc team trùng tên tài khoản (`CHCS 1 Miền Nam` ↔ `CHCS 1 MN`) | **Người giải trình chính** cho các PS đó | — |
+| area_manager | KH của các PS phụ trách: `dm_ps.bu_code` thuộc `users.bu`, `dm_ps.area` thuộc `users.scope` (tên miền; trống thì lấy `users.mien` MB/MN/BOTH). Miền nào BU có > 1 team Active (vd CH&CS Miền Nam) thì chỉ team của AM: team trên dòng `dm_ps` của chính AM, hoặc team trùng tên tài khoản (`CHCS 1 Miền Nam` ↔ `CHCS 1 MN`) | KH của các PS đó (sửa chung với PS) | — |
 | product_manager | Ngành hàng theo `users.bu` (chcs/thnk/cttm, `all` = tất cả) | — | — |
-| ps (sale) | Chỉ KH của mình: `dm_ps.ps` = `users.scope` (hoặc username), hoặc `dm_ps.ten_ps` = họ tên | Chỉ khi PS của mình **không có area manager** phụ trách (hiện: CTTM Miền Nam) | — |
+| ps (sale) | Chỉ KH của mình: `dm_ps.ps` = `users.scope` (hoặc username), hoặc `dm_ps.ten_ps` = họ tên | Mọi đơn vị giải trình có KH của mình, sửa chung với area manager (từ 07/12/2026). Đơn vị có cả KH của sale khác: PS chỉ thấy hóa đơn của mình, tích chọn hóa đơn của sale khác được giữ nguyên khi lưu | — |
 | purchasing | Không vào được | | |
 
 Tài khoản area manager không dùng nữa (hiện: `thnk_manager`) khai báo ở `AM_EXCLUDE` trong `debt-api`.
@@ -79,5 +79,5 @@ python -m http.server 5178 --directory dashboard
 ```
 
 Mở `http://localhost:5178/?demo=1`, đăng nhập `admin` (mật khẩu bất kỳ), vào **Quản trị** nạp file xlsb.
-Sau đó đăng nhập `quanly`, `am_bac` / `am_nam` (area manager, giải trình) hoặc tên sale viết liền không dấu (ví dụ `nguyenthiduyen`, chỉ xem).
+Sau đó đăng nhập `quanly`, `am_bac` / `am_nam` (area manager, giải trình) hoặc tên sale viết liền không dấu (ví dụ `nguyenthiduyen`, giải trình KH của mình).
 Dữ liệu demo chỉ nằm trong IndexedDB của trình duyệt.
