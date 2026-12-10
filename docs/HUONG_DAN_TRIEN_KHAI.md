@@ -80,7 +80,7 @@ File báo cáo đầy đủ kiểu cũ (có cả 4 sheet) nạp ở loại "Dữ
 Bộ đọc dò cột theo **tên tiêu đề**, không theo vị trí. Đổi thứ tự cột không sao.
 Các tên bắt buộc giữ nguyên:
 - Sheet `BC công nợ - NK`: ô "Tháng báo cáo", "Tháng trước", "Ngày báo cáo:", mục "I. Biến động…", dòng "Tổng dư nợ tháng báo cáo".
-- Sheet `Dulieutong`: Mã KH, Tên KH, Tên NV, Còn nợ (hoặc Tổng số nợ), Nhóm công nợ, Ngành hàng, Tháng báo cáo. Nên có: Số ngày quá hạn / Ngày quá hạn, Số hóa đơn / Số, Ngày hóa đơn / Ngày, BBBG; CN nhóm B, Không lên báo cáo công nợ (x) nếu có.
+- Sheet `Dulieutong`: Mã KH, Tên KH, Tên NV, Còn nợ (hoặc Tổng số nợ), Nhóm công nợ, Ngành hàng, Tháng báo cáo. Nên có: Team (BU chia theo tiền tố team CTCH… / CTTM / NSCT, không có hoặc không nhận ra thì theo Ngành hàng), Số ngày quá hạn / Ngày quá hạn, Số hóa đơn / Số, Ngày hóa đơn / Ngày, BBBG; CN nhóm B, Không lên báo cáo công nợ (x) nếu có.
 - Sheet `Công nợ hàng vay`: Chứng từ, Đối tượng, Tổng giá trị, Tên nhân viên.
 - Sheet `Data thu tiền`: Mã KH, Tên nhân viên, Tháng thanh toán, Phân loại, Số tiền (cột thứ 2).
 

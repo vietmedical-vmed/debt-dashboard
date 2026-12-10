@@ -115,6 +115,15 @@
 
   const NGANH_BU = { "ctch": "chcs", "nội soi tiêu hao": "thnk", "can thiệp tim mạch": "cttm" };
   const buOf = (nganh) => NGANH_BU[low(nganh)] || null;
+  // Sheet Dulieutong: BU chia theo cột "Team" (CTCH MB, CTCH 1 MN, CTTM, NSCT…), không theo "Ngành hàng".
+  // Kế toán đôi khi ghi "Ngành hàng" theo mã hàng (vd HĐ NSK Arthrex của team CTCH ghi "Can thiệp tim mạch"),
+  // nên ngành hàng của dòng lấy theo tiền tố team; team trống / không nhận ra thì giữ cột "Ngành hàng".
+  const TEAM_NGANH = [["ctch", "CTCH"], ["cttm", "Can thiệp tim mạch"], ["nsct", "Nội soi tiêu hao"]];
+  const nganhTheoTeam = (team) => {
+    const t = low(team).replace(/[^a-z0-9]/g, "");
+    const hit = t && TEAM_NGANH.find(([p]) => t.startsWith(p));
+    return hit ? hit[1] : null;
+  };
 
   // ── Sheet BC: kỳ, ngày báo cáo, mục I, số đối chiếu ─────────────────
   function parseBC(rows) {
@@ -176,7 +185,7 @@
       con_no: C(COT_CON_NO), ngay_hd: C(["Ngày hóa đơn", "Ngày"]), so_hd: C(["Số hóa đơn", "Số"]), ngay_hop_dong: C("Ngày hợp đồng"),
       so_hop_dong: C(["Số hợp đồng", "Hợp đồng bán/ Số báo giá"]), lan_tt: C("Lần thanh toán"), so_ngay_den_han: C("Số ngày đến hạn"),
       ngay_den_han: C("Ngày đến hạn"), so_ngay_qua_han: C(["Số ngày quá hạn", "Ngày quá hạn"]), khay: C(["Khay", "Mã khay"]),
-      nganh_hang: C("Ngành hàng"), khoi: C("Khối kinh doanh"), ghi_chu: C("Ghi chú"), cn_nhom_b: C("CN nhóm B"),
+      nganh_hang: C("Ngành hàng"), team: C("Team"), khoi: C("Khối kinh doanh"), ghi_chu: C("Ghi chú"), cn_nhom_b: C("CN nhóm B"),
       nhom_no: C("Nhóm công nợ"), hop_dong_ban: C("Hợp đồng bán"), bbbg: C("BBBG"), bb_doi_chieu: C("BB đối chiếu"),
       ky: C("Tháng báo cáo"), loai_tru: C("Không lên báo cáo công nợ (x)"), note: C("Note"),
     };
@@ -192,6 +201,7 @@
     stats.suy_nhom_b = !coNhomB;
     stats.co_cot_loai_tru = col.loai_tru >= 0;
     stats.khong_ky = 0;
+    stats.doi_nganh = []; // dòng có cột Team khác cột Ngành hàng (đã chia BU theo Team)
     const out = [];
     for (let r = hdr.index + 1; r < rows.length; r++) {
       const row = rows[r];
@@ -202,7 +212,9 @@
       if (!ky) { stats.khong_ky++; continue; }
       const khoi = txt(get(row, "khoi"));
       if (khoi && low(khoi) !== "ngoại khoa") continue;
-      const nganh = txt(get(row, "nganh_hang"));
+      const nganhFile = txt(get(row, "nganh_hang"));
+      const nganh = nganhTheoTeam(get(row, "team")) || nganhFile;
+      if (nganh !== nganhFile) stats.doi_nganh.push({ so_hd: txt(get(row, "so_hd")), ma_kh: ma, team: txt(get(row, "team")), tu: nganhFile, sang: nganh });
       out.push({
         ky,
         loai_hinh: txt(get(row, "loai_hinh")),
@@ -224,8 +236,9 @@
         khay: txt(get(row, "khay")),
         nganh_hang: nganh,
         bu: buOf(nganh),
+        bu_ke_toan: buOf(nganhFile), // BU theo cột "Ngành hàng" của kế toán: chỉ dùng đối chiếu với sheet BC, không lưu
         nhom_no: txt(get(row, "nhom_no")),
-        khong_chung_tu: nhomB(row, nganh),
+        khong_chung_tu: nhomB(row, nganhFile), // kế toán đánh dấu nhóm B theo cột "Ngành hàng"
         hop_dong_ban: txt(get(row, "hop_dong_ban")),
         bbbg: txt(get(row, "bbbg")),
         bb_doi_chieu: txt(get(row, "bb_doi_chieu")),
@@ -318,7 +331,7 @@
       if (t[r.nhom_no] != null) t[r.nhom_no] += r.con_no / 1e6;
       t.tong += r.con_no / 1e6;
       // Báo cáo kế toán: "Dư nợ chưa có BBBG/ĐCCN" chưa gồm CTTM.
-      if (r.khong_chung_tu && r.bu !== "cttm") t.chua_bbbg += r.con_no / 1e6;
+      if (r.khong_chung_tu && (r.bu_ke_toan !== undefined ? r.bu_ke_toan : r.bu) !== "cttm") t.chua_bbbg += r.con_no / 1e6;
     }
     return t;
   }
@@ -374,6 +387,12 @@
     const khac = chiTiet.filter((r) => r.ky !== ky && r.ky !== kyTruoc).length;
     if (khac) warnings.push(`${khac} dòng có "Tháng báo cáo" khác kỳ ${ky} / ${kyTruoc}: bỏ qua`);
     if (st.khong_ky) warnings.push(`${st.khong_ky} dòng có mã KH nhưng không đọc được "Tháng báo cáo": bỏ qua`);
+    const doiNganh = st.doi_nganh || [];
+    if (doiNganh.length) {
+      const hd = [...new Set(doiNganh.map((x) => x.so_hd || x.ma_kh))];
+      warnings.push(`${doiNganh.length} dòng chia BU theo cột Team khác cột Ngành hàng (vd ${doiNganh[0].team}: ${doiNganh[0].tu || "trống"} → ${doiNganh[0].sang}): `
+        + hd.slice(0, 8).join(", ") + (hd.length > 8 ? ` … (+${hd.length - 8})` : ""));
+    }
 
     return {
       ky,
