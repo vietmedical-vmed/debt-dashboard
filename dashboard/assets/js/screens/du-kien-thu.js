@@ -1,0 +1,328 @@
+// Dự kiến thu: timeline số tiền sale cam kết thu theo tháng (từ giải trình theo nhóm nợ),
+// đối chiếu cam kết kỳ trước với thực thu, và thời điểm thu theo BU. Ưu tiên biểu đồ (Chart.js), hạn chế bảng số.
+//
+// Nguồn số liệu (đã lọc theo quyền ở debt-api get_ky):
+//   - Dự kiến thu: giai_trinh.theo_nhom[A1..A4].so_tien xếp vào tháng thang_du_kien (bản chung cũ: so_tien_du_kien).
+//   - Thực thu: thu_tien của kỳ (tổng thu trong tháng báo cáo theo KH × sale × ngành).
+//   - Cam kết của kỳ K = giải trình kỳ K-1 có tháng dự kiến ≤ K. Đối chiếu theo KH × ngành hàng
+//     (thu_tien không chia nhóm nợ); thực thu tính tối đa bằng cam kết của từng KH để thu dư KH này không bù KH khác.
+(function () {
+  const { useState, useEffect, useRef, useMemo } = React;
+  const h = React.createElement;
+  const UI = window.DEBT_UI;
+  const D = window.DEBT_DATA;
+  const R = window.DEBT_ROUTER;
+  const { fmtTr, fmtPct, fmtKyLabel } = UI;
+
+  const SO_THANG_MIN = 3;   // timeline hiện tối thiểu 3 tháng sau kỳ báo cáo
+  const SO_THANG_MAX = 12;  // sau 12 tháng gộp thành 1 cột "Sau …"
+  const SO_KY_LICH_SU = 6;  // số kỳ đối chiếu cam kết với thực thu
+  const NHOM_NO = ["A1", "A2", "A3", "A4"];
+  // Màu nhóm nợ: A4 (xấu nhất) đỏ, nằm dưới cùng cột chồng.
+  const NHOM_COLOR = { A4: "#e41e3f", A3: "#f47230", A2: "#f2a600", A1: "#1877f2", chung: "#8a8d91" };
+  const NHOM_STACK = ["A4", "A3", "A2", "A1", "chung"];
+  const NHOM_TEN = { A4: "A4", A3: "A3", A2: "A2", A1: "A1", chung: "Chưa tách nhóm" };
+  const KHOANG = [
+    { k: "k1", label: "≤ 1 tháng", color: "#0a4fa8" },
+    { k: "k3", label: "2–3 tháng", color: "#4a90f2" },
+    { k: "kx", label: "> 3 tháng", color: "#a8c8ff" },
+    { k: "chua", label: "Chưa có kế hoạch", color: "#dadde1" },
+  ];
+  const INK = "#65676b", GRID = "#e4e6eb";
+
+  // yyyy-mm ± n tháng; số tháng từ a tới b.
+  const addMonth = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
+  const diffMonth = (a, b) => { const [y1, m1] = a.split("-").map(Number); const [y2, m2] = b.split("-").map(Number); return (y2 - y1) * 12 + (m2 - m1); };
+  const thangLabel = (ym) => "T" + ym.slice(5) + "/" + ym.slice(2, 4);
+  const trTick = (v) => (v / 1e6).toLocaleString("vi-VN", { maximumFractionDigits: 0 });
+  const THANG_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+  // Các dòng dự kiến thu của 1 đơn vị giải trình: [{ n, thang, tien, ke_hoach }]. Bản chung cũ: n = "chung".
+  function planLines(gt) {
+    return D.gtLines(gt).map((l) => ({ n: l.n || "chung", thang: THANG_RE.test(l.thang_du_kien || "") ? l.thang_du_kien : null, tien: Number(l.so_tien) || 0, ke_hoach: l.ke_hoach || "" }));
+  }
+
+  // Dự kiến thu của kỳ đang xem.
+  function buildPlan(data, f) {
+    const ky = data.meta.ky;
+    const khach = D.buildKhach(data, f);
+    const lines = [];
+    let duNo = 0, chuaKh = 0, nChua = 0, nThieuTien = 0;
+    const buChua = new Map();
+    for (const x of khach) {
+      const no = NHOM_NO.reduce((t, n) => t + (x[n] || 0), 0);
+      if (no <= 0.5 && !x.gt) continue;
+      duNo += no;
+      let planned = 0;
+      for (const l of planLines(x.gt)) {
+        if (!l.thang) continue;
+        if (!l.tien) { nThieuTien++; continue; }
+        planned += l.tien;
+        lines.push({ ...l, key: x.key, ma_kh: x.ma_kh, ten_kh: x.ten_kh, nganh: x.nganh_hang, sale: x.nhom_label || x.ten_nv });
+      }
+      const thieu = Math.max(0, no - planned);
+      if (thieu > 0.5) { chuaKh += thieu; buChua.set(x.nganh_hang, (buChua.get(x.nganh_hang) || 0) + thieu); }
+      if (no > 0.5 && !x.gt) nChua++;
+    }
+    // Cột timeline: [đã qua] + tháng ky+1 … cuối + [sau].
+    const maxThang = lines.reduce((m, l) => (l.thang > m ? l.thang : m), addMonth(ky, SO_THANG_MIN));
+    const cuoi = diffMonth(ky, maxThang) > SO_THANG_MAX ? addMonth(ky, SO_THANG_MAX) : maxThang;
+    const buckets = [];
+    if (lines.some((l) => l.thang <= ky)) buckets.push({ k: "qua", label: "Đã qua (≤ " + thangLabel(ky) + ")", short: "Đã qua" });
+    for (let i = 1; i <= diffMonth(ky, cuoi); i++) { const t = addMonth(ky, i); buckets.push({ k: t, label: "Tháng " + t.slice(5) + "/" + t.slice(0, 4), short: thangLabel(t) }); }
+    if (lines.some((l) => l.thang > cuoi)) buckets.push({ k: "sau", label: "Sau " + thangLabel(cuoi), short: "Sau " + thangLabel(cuoi) });
+    const bucketOf = (t) => (t <= ky ? "qua" : t > cuoi ? "sau" : t);
+    for (const l of lines) { l.b = bucketOf(l.thang); l.cach = diffMonth(ky, l.thang); }
+    const tong = lines.reduce((t, l) => t + l.tien, 0);
+    const trong3 = lines.filter((l) => l.cach <= 3).reduce((t, l) => t + l.tien, 0);
+    return { ky, lines, buckets, tong, trong3, duNo, chuaKh, nChua, nThieuTien, buChua };
+  }
+
+  // Cam kết (giải trình kỳ trước, tháng dự kiến ≤ kỳ) so với thực thu trong kỳ, gộp theo KH × ngành hàng.
+  function buildDoiChieu(data, f) {
+    const ky = data.meta.ky;
+    if (!data.meta.ky_truoc) return null;
+    const ff = { ...f, mienOf: D.mienMap(data) };
+    const pk = (ma, nganh) => ma + "\u0001" + nganh;
+    const camKet = new Map();
+    for (const x of D.buildKhach(data, ff)) {
+      for (const l of planLines(x.gt_prev)) {
+        if (!l.thang || l.thang > ky || !l.tien) continue;
+        const k = pk(x.ma_kh, x.nganh_hang);
+        camKet.set(k, (camKet.get(k) || 0) + l.tien);
+      }
+    }
+    if (!camKet.size) return null;
+    const thu = new Map();
+    for (const t of D.applyFilter(data.thu_tien, ff)) { const k = pk(t.ma_kh, t.nganh_hang); thu.set(k, (thu.get(k) || 0) + (Number(t.so_tien) || 0)); }
+    let ck = 0, dat = 0, nDat = 0;
+    for (const [k, v] of camKet) { const a = Math.min(v, thu.get(k) || 0); ck += v; dat += a; if (a >= v - 0.5) nDat++; }
+    return { ky, camKet: ck, thucThu: dat, nKh: camKet.size, nDat };
+  }
+
+  // Khung Chart.js: tạo lại biểu đồ khi config đổi (config phải memo hoá).
+  function ChartBox({ config, height, label }) {
+    const ref = useRef(null);
+    useEffect(() => {
+      if (!window.Chart || !ref.current || !config) return;
+      const c = new window.Chart(ref.current, config);
+      return () => c.destroy();
+    }, [config]);
+    if (!window.Chart) return h("div", { className: "px-4 py-8 text-center text-[12px] text-red-600" }, "Không tải được thư viện biểu đồ (Chart.js). Kiểm tra mạng rồi bấm Reload.");
+    return h("div", { style: { position: "relative", height } }, h("canvas", { ref, role: "img", "aria-label": label }, label));
+  }
+
+  const tip = (c) => " " + c.dataset.label + ": " + fmtTr(c.raw) + " tr";
+  const baseOpts = (extra) => ({
+    responsive: true, maintainAspectRatio: false, animation: { duration: 250 },
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: tip } } },
+    ...extra,
+  });
+
+  function Kpis({ p, dc }) {
+    const tong = p.tong;
+    return h("div", { className: "grid grid-cols-2 gap-3 xl:grid-cols-4" },
+      h(UI.StatCard, { label: "TỔNG DỰ KIẾN THU (tr)", value: fmtTr(tong), accent: true,
+        sub: fmtPct(p.duNo ? tong / p.duNo : null) + " dư nợ quá hạn A1–A4 (" + fmtTr(p.duNo) + " tr)" }),
+      h(UI.StatCard, { label: "THU TRONG 3 THÁNG TỚI (tr)", value: fmtTr(p.trong3),
+        sub: fmtPct(tong ? p.trong3 / tong : null) + " tổng dự kiến · đến " + thangLabel(addMonth(p.ky, 3)) }),
+      h(UI.StatCard, { label: "ĐẠT CAM KẾT " + (dc ? fmtKyLabel(dc.ky) : "KỲ NÀY"), value: dc ? fmtPct(dc.camKet ? dc.thucThu / dc.camKet : null, 0) : "—",
+        sub: dc ? h(React.Fragment, null, "Thu " + fmtTr(dc.thucThu) + " / " + fmtTr(dc.camKet) + " tr · ",
+          h("span", { className: dc.camKet - dc.thucThu > 0.5e6 ? "text-red-600" : "" }, "trễ hẹn " + fmtTr(dc.camKet - dc.thucThu) + " tr"))
+          : "Chưa có cam kết kỳ trước đến hạn trong kỳ" }),
+      h(UI.StatCard, { label: "CHƯA CÓ KẾ HOẠCH THU (tr)", value: fmtTr(p.chuaKh),
+        sub: p.nChua + " KH × sale chưa giải trình" + (p.nThieuTien ? " · " + p.nThieuTien + " mục chưa chọn HĐ" : "") }));
+  }
+
+  function Timeline({ p, sel, onSel }) {
+    const config = useMemo(() => {
+      const idx = new Map(p.buckets.map((b, i) => [b.k, i]));
+      const series = NHOM_STACK.map((n) => {
+        const arr = p.buckets.map(() => 0);
+        for (const l of p.lines) if (l.n === n) arr[idx.get(l.b)] += l.tien;
+        return { n, arr };
+      }).filter((s) => s.arr.some((v) => v > 0));
+      let s = 0;
+      const cum = p.buckets.map((_, i) => (s += series.reduce((t, x) => t + x.arr[i], 0)));
+      return {
+        data: {
+          labels: p.buckets.map((b) => b.short),
+          datasets: [
+            ...series.map((x) => ({ type: "bar", label: NHOM_TEN[x.n], data: x.arr, backgroundColor: x.arr.map((_, i) => (sel && p.buckets[i].k !== sel ? NHOM_COLOR[x.n] + "55" : NHOM_COLOR[x.n])),
+              borderColor: "#ffffff", borderWidth: { top: 2 }, borderSkipped: "bottom", maxBarThickness: 44, stack: "s", order: 2 })),
+            { type: "line", label: "Luỹ kế", data: cum, borderColor: "#4b4f56", backgroundColor: "#4b4f56", borderWidth: 2, pointRadius: 3, tension: 0.25, order: 1 },
+          ],
+        },
+        options: baseOpts({
+          interaction: { mode: "index", intersect: false },
+          onClick: (_, els) => { if (els.length) { const k = p.buckets[els[0].index].k; onSel((cur) => (cur === k ? null : k)); } },
+          onHover: (e, els) => { e.native.target.style.cursor = els.length ? "pointer" : "default"; },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { color: INK, autoSkip: false } },
+            y: { stacked: true, grid: { color: GRID }, border: { display: false }, ticks: { color: INK, callback: trTick }, title: { display: true, text: "triệu đồng", color: INK } },
+          },
+        }),
+      };
+    }, [p, sel]);
+    const has = (n) => p.lines.some((l) => l.n === n);
+    return h(UI.Panel, {
+      title: "Timeline dự kiến thu theo tháng (triệu đồng)",
+      subtitle: "Cột: số tiền dự kiến thu từng tháng, chia theo nhóm nợ · Đường: luỹ kế · Bấm vào cột để xem khách hàng",
+      right: h(LegendHex, {
+        items: [...NHOM_STACK.filter(has).map((n) => ({ label: NHOM_TEN[n], color: NHOM_COLOR[n] })), { label: "Luỹ kế", color: "#4b4f56", line: true }],
+      }),
+    }, p.lines.length
+      ? h("div", { className: "px-3 py-3" }, h(ChartBox, { config, height: 300, label: "Cột chồng dự kiến thu theo tháng, chia nhóm nợ A1–A4, có đường luỹ kế" }))
+      : h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" }, "Chưa có giải trình nào có tháng dự kiến thu và số tiền."));
+  }
+
+  // Chú thích dùng mã màu hex (Chart.js không đọc được class Tailwind).
+  const LegendHex = ({ items }) => h("div", { className: "flex flex-wrap gap-3 text-[11px] text-slate-500" },
+    items.map((it) => h("span", { key: it.label, className: "flex items-center gap-1" },
+      h("span", { className: "inline-block rounded-sm", style: { background: it.color, width: it.line ? 14 : 10, height: it.line ? 2 : 10 }, "aria-hidden": true }), it.label)));
+
+  // Danh sách khách hàng của cột đang chọn (thay cho bảng số lớn).
+  function ChiTietThang({ p, sel, onSel }) {
+    const k = sel || (p.buckets.find((b) => p.lines.some((l) => l.b === b.k)) || {}).k;
+    const b = p.buckets.find((x) => x.k === k);
+    const units = useMemo(() => {
+      const m = new Map();
+      for (const l of p.lines) {
+        if (l.b !== k) continue;
+        let u = m.get(l.key);
+        if (!u) m.set(l.key, u = { key: l.key, ten_kh: l.ten_kh, nganh: l.nganh, sale: l.sale, tien: 0, nhom: {}, ke_hoach: [] });
+        u.tien += l.tien;
+        u.nhom[l.n] = (u.nhom[l.n] || 0) + l.tien;
+        if (l.ke_hoach) u.ke_hoach.push((l.n === "chung" ? "" : l.n + ": ") + l.ke_hoach);
+      }
+      return [...m.values()].sort((a, b) => b.tien - a.tien);
+    }, [p, k]);
+    const [all, setAll] = useState(false);
+    useEffect(() => setAll(false), [k]);
+    const tong = units.reduce((t, u) => t + u.tien, 0);
+    const max = units[0] ? units[0].tien : 1;
+    const shown = all ? units : units.slice(0, 12);
+    return h(UI.Panel, {
+      title: b ? b.label : "Khách hàng theo tháng",
+      subtitle: b ? units.length + " khách hàng × sale · " + fmtTr(tong) + " tr" : "Bấm vào cột trên biểu đồ để xem",
+      right: sel && h("button", { type: "button", onClick: () => onSel(null), className: "text-[12px] text-blue-600 hover:underline" }, "Bỏ chọn"),
+      className: "flex flex-col",
+    },
+      !b ? h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" }, "Không có dữ liệu.")
+        : h("div", { className: "scroll-shadow max-h-[330px] divide-y divide-slate-100 overflow-y-auto" },
+          shown.map((u) => h("div", { key: u.key, className: "px-4 py-2", title: u.ke_hoach.join("\n") || undefined },
+            h("div", { className: "flex items-baseline justify-between gap-3" },
+              h("div", { className: "min-w-0 truncate text-[13px] font-medium text-slate-800" }, u.ten_kh),
+              h("div", { className: "shrink-0 text-[13px] font-semibold tabular-nums text-slate-800" }, fmtTr(u.tien))),
+            h("div", { className: "mt-0.5 flex items-center gap-2 text-[11px] text-slate-500" },
+              h("span", { className: "truncate" }, UI.buName(u.nganh) + " · " + u.sale),
+              h("span", { className: "ml-auto flex shrink-0 gap-1" }, NHOM_STACK.filter((n) => u.nhom[n]).map((n) =>
+                h("span", { key: n, className: "rounded px-1 text-[10px] font-semibold text-white", style: { background: NHOM_COLOR[n] } }, n === "chung" ? "—" : n)))),
+            h("div", { className: "mt-1 flex h-1.5 w-full gap-[2px] rounded-sm bg-slate-100" },
+              NHOM_STACK.filter((n) => u.nhom[n]).map((n) => h("div", { key: n, className: "rounded-sm", style: { background: NHOM_COLOR[n], width: (u.nhom[n] / max) * 100 + "%" } }))))),
+          units.length > 12 && h("button", { type: "button", onClick: () => setAll((v) => !v), className: "w-full px-4 py-2 text-center text-[12px] text-blue-600 hover:bg-slate-50" },
+            all ? "Thu gọn" : "Xem thêm " + (units.length - 12) + " khách hàng")));
+  }
+
+  function DoiChieu({ hist, loading }) {
+    const config = useMemo(() => !hist.length ? null : {
+      type: "bar",
+      data: {
+        labels: hist.map((x) => fmtKyLabel(x.ky)),
+        datasets: [
+          { label: "Cam kết", data: hist.map((x) => x.camKet), backgroundColor: "#ccd0d5", borderRadius: 4, maxBarThickness: 28 },
+          { label: "Thực thu", data: hist.map((x) => x.thucThu), backgroundColor: "#1877f2", borderRadius: 4, maxBarThickness: 28 },
+        ],
+      },
+      options: baseOpts({
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: tip,
+          afterBody: (items) => { const x = hist[items[0].dataIndex]; return ["Đạt " + fmtPct(x.camKet ? x.thucThu / x.camKet : null, 0) + " · " + x.nDat + "/" + x.nKh + " KH thu đủ"]; } } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: INK } },
+          y: { grid: { color: GRID }, border: { display: false }, ticks: { color: INK, callback: trTick } },
+        },
+      }),
+    }, [hist]);
+    return h(UI.Panel, {
+      title: "Cam kết và thực thu (triệu đồng)",
+      subtitle: "Cam kết = giải trình kỳ trước, tháng dự kiến đến kỳ này · Thực thu tính tối đa bằng cam kết từng KH",
+      right: h(LegendHex, { items: [{ label: "Cam kết", color: "#ccd0d5" }, { label: "Thực thu", color: "#1877f2" }] }),
+    }, hist.length
+      ? h("div", { className: "px-3 py-3" }, h(ChartBox, { config, height: 240, label: "Cột đôi cam kết và thực thu theo kỳ" }))
+      : h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" },
+        loading ? "Đang tải các kỳ trước…" : "Chưa có kỳ nào để đối chiếu: cần giải trình kỳ trước và số thu tiền của kỳ sau."));
+  }
+
+  function TheoBU({ p }) {
+    const rows = useMemo(() => {
+      const m = new Map();
+      const get = (n) => m.get(n) || (m.set(n, { nganh: n, k1: 0, k3: 0, kx: 0, chua: 0 }), m.get(n));
+      for (const l of p.lines) get(l.nganh)[l.cach <= 1 ? "k1" : l.cach <= 3 ? "k3" : "kx"] += l.tien;
+      for (const [n, v] of p.buChua) get(n).chua += v;
+      return [...m.values()].sort((a, b) => (b.k1 + b.k3 + b.kx + b.chua) - (a.k1 + a.k3 + a.kx + a.chua));
+    }, [p]);
+    const config = useMemo(() => !rows.length ? null : {
+      type: "bar",
+      data: {
+        labels: rows.map((r) => UI.buName(r.nganh)),
+        datasets: KHOANG.map((k) => ({ label: k.label, data: rows.map((r) => r[k.k]), backgroundColor: k.color, borderColor: "#ffffff", borderWidth: { right: 2 }, borderSkipped: false, maxBarThickness: 26 })),
+      },
+      options: baseOpts({
+        indexAxis: "y",
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => {
+          const r = rows[c.dataIndex], t = r.k1 + r.k3 + r.kx + r.chua;
+          return " " + c.dataset.label + ": " + fmtTr(c.raw) + " tr (" + fmtPct(t ? c.raw / t : null, 0) + ")";
+        } } } },
+        scales: {
+          x: { stacked: true, grid: { color: GRID }, border: { display: false }, ticks: { color: INK, callback: trTick } },
+          y: { stacked: true, grid: { display: false }, ticks: { color: INK } },
+        },
+      }),
+    }, [rows]);
+    return h(UI.Panel, {
+      title: "Theo BU: thời điểm thu (triệu đồng)",
+      subtitle: "Dư nợ quá hạn A1–A4 chia theo tháng dự kiến thu, tính từ " + fmtKyLabel(p.ky),
+      right: h(LegendHex, { items: KHOANG.map((k) => ({ label: k.label, color: k.color })) }),
+    }, rows.length
+      ? h("div", { className: "px-3 py-3" }, h(ChartBox, { config, height: Math.max(160, rows.length * 48 + 60), label: "Thanh ngang chồng theo BU, chia khoảng thời gian thu" }))
+      : h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" }, "Không có dư nợ quá hạn."));
+  }
+
+  function Body({ data, f }) {
+    const p = useMemo(() => buildPlan(data, f), [data, f.nganh.join(), f.mien.join(), f.nv.join(), f.loai.join()]);
+    const [sel, setSel] = useState(null);
+    useEffect(() => setSel(null), [p]);
+    // Đối chiếu cam kết với thực thu: kỳ đang xem + các kỳ trước (tải thêm, dùng chung cache).
+    const list = D.useKyList();
+    const [hist, setHist] = useState({ rows: [], loading: true });
+    const fKey = [f.nganh, f.mien, f.nv, f.loai].map((x) => x.join("|")).join("~");
+    useEffect(() => {
+      let alive = true;
+      const kys = (list.rows || []).map((k) => k.ky).filter((k) => k <= data.meta.ky).slice(0, SO_KY_LICH_SU);
+      if (!kys.length) { setHist({ rows: [], loading: !list.rows }); return; }
+      setHist((s) => ({ rows: s.rows, loading: true }));
+      Promise.all(kys.map((k) => (k === data.meta.ky ? Promise.resolve(data) : D.loadKy(k).catch(() => null))))
+        .then((ds) => {
+          if (!alive) return;
+          const rows = ds.filter(Boolean).map((d) => buildDoiChieu(d, f)).filter(Boolean).sort((a, b) => a.ky.localeCompare(b.ky));
+          setHist({ rows, loading: false });
+        });
+      return () => { alive = false; };
+    }, [data, list.rows, fKey]);
+    const dc = hist.rows.find((x) => x.ky === data.meta.ky) || null;
+    return h("div", { className: "flex flex-col gap-4" },
+      h(Kpis, { p, dc }),
+      h("div", { className: "grid gap-4 xl:grid-cols-3" },
+        h("div", { className: "xl:col-span-2" }, h(Timeline, { p, sel, onSel: setSel })),
+        h(ChiTietThang, { p, sel, onSel: setSel })),
+      h("div", { className: "grid gap-4 xl:grid-cols-2" },
+        h(DoiChieu, { hist: hist.rows, loading: hist.loading }),
+        h(TheoBU, { p })));
+  }
+
+  function DuKienThu() {
+    return h(D.KyScreen, null, ({ data, f }) => h(Body, { data, f }));
+  }
+
+  R.register("/du-kien-thu", DuKienThu);
+})();

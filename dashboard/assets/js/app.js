@@ -12,6 +12,7 @@
     { path: "/tong-quan", label: "Tổng quan" },
     { path: "/giai-trinh", label: "Giải trình" },
     { path: "/tong-hop", label: "Tổng hợp A1–A4" }, // mọi role; số liệu đã lọc theo quyền ở debt-api
+    { path: "/du-kien-thu", label: "Dự kiến thu" }, // mọi role; dữ liệu đã lọc theo quyền
     { path: "/theo-sale", label: "Theo sale" },
     { path: "/hang-vay", label: "Hàng vay chưa xuất HĐ" },
     { path: "/quan-tri", label: "Quản trị", admin: true },

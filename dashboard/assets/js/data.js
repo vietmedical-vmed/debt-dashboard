@@ -84,6 +84,12 @@
     return { ...st, patchGt, refetch };
   }
 
+  // Tải 1 kỳ ngoài hook (vd màn Dự kiến thu cần thêm các kỳ trước để đối chiếu cam kết với thực thu). Dùng chung cache.
+  function loadKy(ky) {
+    if (cache.has(ky)) return Promise.resolve(cache.get(ky));
+    return api("get_ky", { ky }).then((r) => { cache.set(ky, r); return r; });
+  }
+
   // ── Bộ lọc dùng chung trên URL ──
   function useFilters() {
     const q = R.useQuery();
@@ -232,7 +238,7 @@
   };
 
   window.DEBT_DATA = {
-    NHOM, NHOM_LABEL, NHOM_TREN_AT, nhomGt, a1BatBuoc, gtLabel, TRANG_THAI, PHE_DUYET, STATUS_LIST, DONE, STATUS_BG, stOf, canCapNhat, useKyList, useKyData, useFilters, hasFilter, KyScreen, applyFilter, sum, groupSum,
+    NHOM, NHOM_LABEL, NHOM_TREN_AT, nhomGt, a1BatBuoc, gtLabel, TRANG_THAI, PHE_DUYET, STATUS_LIST, DONE, STATUS_BG, stOf, canCapNhat, useKyList, useKyData, loadKy, mienMap, useFilters, hasFilter, KyScreen, applyFilter, sum, groupSum,
     buildKhach, hanInfo, StatusBadge, invalidate, NHOM_GT_ORDER, isLegacyGt, secOf, gtLines,
   };
 })();
