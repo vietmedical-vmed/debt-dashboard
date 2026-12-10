@@ -64,18 +64,27 @@ Deno.serve(async (req) => {
   let body: any;
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_body" }, 400); }
 
-  const username = String(body?.username ?? "").trim();
+  // NFC: some Vietnamese keyboards send combining marks (NFD), while shared.users stores NFC.
+  const username = String(body?.username ?? "").normalize("NFC").trim();
   const password = String(body?.password ?? "");
   const newPassword = body?.newPassword;
   if (!username || !password) return json({ ok: false, error: "missing_credentials" }, 400);
 
   const admin = createClient(Deno.env.get("SUPABASE_URL") ?? "", (Deno.env.get("SERVICE_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")) ?? "");
 
-  const { data: user, error } = await admin
+  // Username is case-insensitive, like order-login: users often type "anh trương" for "Anh Trương".
+  // ilike narrows the candidates (LIKE wildcards escaped); the exact case-folded match below decides.
+  const pattern = username.replace(/[\\%_]/g, (c) => "\\" + c);
+  const { data: rows, error } = await admin
     .schema("shared").from("users")
     .select("username, password_hash, salt, role, scope, bu, mien, ho_va_ten, active")
-    .eq("username", username)
-    .maybeSingle();
+    .ilike("username", pattern)
+    .limit(20);
+
+  const fold = (s: unknown) => String(s ?? "").normalize("NFC").trim().toLowerCase();
+  const matches = (rows ?? []).filter((r) => fold(r.username) === fold(username));
+  // Exact spelling wins; otherwise accept only a single case-insensitive match.
+  const user = matches.find((r) => r.username === username) ?? (matches.length === 1 ? matches[0] : null);
 
   if (error || !user || user.active === false) return json({ ok: false, error: "invalid" }, 401);
 
