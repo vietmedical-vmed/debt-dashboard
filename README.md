@@ -69,7 +69,7 @@ dashboard/                 → deploy GitHub Pages
   assets/js/data.js        tải + tổng hợp số liệu kỳ, bộ lọc chung
   assets/js/screens/*.js   tong-quan, giai-trinh, theo-sale, hang-vay, quan-tri
 supabase/functions/debt-login, debt-api
-sql/01_schema_app_debt.sql, sql/02_thang_du_kien.sql, sql/03_giai_trinh_kh_nganh.sql, sql/04_giai_trinh_nhom.sql … sql/07_nap_bao_cao_rieng.sql (chạy theo thứ tự số)
+sql/01_schema_app_debt.sql, sql/02_thang_du_kien.sql, sql/03_giai_trinh_kh_nganh.sql, sql/04_giai_trinh_nhom.sql … sql/08_gan_sale_theo_nhom_sp.sql (chạy theo thứ tự số; sql/08: bảng app_debt.gan_sale gán lại sale giải trình theo nhóm sản phẩm của hóa đơn)
 ```
 
 ## Chạy thử không cần máy chủ

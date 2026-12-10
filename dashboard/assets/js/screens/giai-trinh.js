@@ -9,7 +9,7 @@
   const C = window.DEBT_CONFIG;
   const { T, fmtTr, fmtPct, fmtDate, fmtKyLabel, btn } = UI;
 
-  const ACTION_LABEL = { luu: "Lưu nháp", gui: window.DEBT_CONFIG.PHE_DUYET ? "Gửi duyệt" : "Lưu giải trình", duyet: "Duyệt", tra_lai: "Trả lại" };
+  const ACTION_LABEL = { luu: "Lưu nháp", gui: window.DEBT_CONFIG.PHE_DUYET ? "Gửi duyệt" : "Lưu giải trình", duyet: "Duyệt", tra_lai: "Trả lại", chuyen_hd: "Chuyển HĐ" };
 
   // Hóa đơn hiện trong popup: A1–A4 (A1 bắt buộc giải trình hay không tùy kỳ, xem D.nhomGt).
   const HD_GT = ["A1", "A2", "A3", "A4"];
