@@ -370,10 +370,32 @@
     { key: "camKetThu", label: "Đã có thu", val: (s) => s.camKetThu },
   ];
 
+  // Nhóm sale theo team (dm_ps): BU → miền → team, như màn Quản trị. Sale không có trong dm_ps xếp cuối.
+  const BU_ORDER = { chcs: 1, cttm: 2, thnk: 3 };
+  const MIEN_ORDER = { "Miền Bắc": 1, "Miền Trung": 2, "Miền Nam": 3 };
+  const GROUP_KEY = "debt.theosale.group";
+  function teamOf(dir, nv) {
+    const d = dir.get(nv);
+    if (!d || (!d.team && !d.bu)) return { key: "~", label: "Chưa có trong dm_ps", rank: [9, 9, ""] };
+    const bu = d.bu || d.bu_code || "";
+    // Team trùng tên BU (THNS & CSVT có ở nhiều miền) → ghi thêm miền để phân biệt.
+    const label = [bu, d.team && d.team !== bu ? d.team : d.area].filter(Boolean).join(" · ");
+    return { key: [bu, d.area, d.team].join("|"), label, rank: [BU_ORDER[d.bu_code] || 8, MIEN_ORDER[d.area] || 8, d.team || ""] };
+  }
+  const cmpRank = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; };
+  const sumRows = (rows) => rows.reduce((t, s) => {
+    for (const k of ["tong", "A1", "qh", "qhP", "thu", "need", "camKet", "camKetThu"]) t[k] = (t[k] || 0) + s[k];
+    for (const [st, n] of Object.entries(s.st)) t.st[st] = (t.st[st] || 0) + n;
+    return t;
+  }, { st: {} });
+
   function SaleTable({ data, f }) {
     const [sort, setSort] = useState({ key: "qh", dir: -1 });
     const [q, setQ] = useState("");
     const [only, setOnly] = useState("all");
+    const [grp, setGrpState] = useState(() => (store.get(GROUP_KEY, "team") === "flat" ? "flat" : "team"));
+    const setGrp = (v) => { setGrpState(v); store.set(GROUP_KEY, v); };
+    const [closed, setClosed] = useState({});
     const all = build(data, f);
     const qq = q.trim() ? UI.deaccent(q.trim()) : "";
     const hitQ = (s) => !qq || UI.deaccent(s.nv || "").includes(qq);
@@ -383,11 +405,19 @@
     rows.sort(sort.key === "nv"
       ? (a, b) => sort.dir * String(a.nv).localeCompare(String(b.nv), "vi")
       : (a, b) => sort.dir * (col.val(a) - col.val(b)) || b.qh - a.qh || b.tong - a.tong);
-    const tot = rows.reduce((t, s) => {
-      for (const k of ["tong", "A1", "qh", "qhP", "thu", "need", "camKet", "camKetThu"]) t[k] = (t[k] || 0) + s[k];
-      for (const [st, n] of Object.entries(s.st)) t.st[st] = (t.st[st] || 0) + n;
-      return t;
-    }, { st: {} });
+    const tot = sumRows(rows);
+    // Nhóm theo team: thứ tự nhóm cố định (BU → miền → team), trong nhóm giữ cách sắp xếp đang chọn.
+    const dir = new Map((data.ps_dir || []).map((d) => [d.ten_nv, d]));
+    const teams = [];
+    if (grp === "team") {
+      const by = new Map();
+      for (const s of rows) {
+        const t = teamOf(dir, s.nv);
+        if (!by.has(t.key)) { by.set(t.key, { ...t, rows: [] }); teams.push(by.get(t.key)); }
+        by.get(t.key).rows.push(s);
+      }
+      teams.sort((a, b) => cmpRank(a.rank, b.rank) || a.label.localeCompare(b.label, "vi"));
+    }
     const maxQh = Math.max(1, ...rows.map((s) => s.qh));
     const ky = data.meta.ky, kt = data.meta.ky_truoc;
     const onSort = (key) => setSort((s) => (s.key === key ? { key, dir: -s.dir } : { key, dir: key === "nv" ? 1 : -1 }));
@@ -423,16 +453,29 @@
       h("td", { key: "camKetThu", className: T.num }, s.camKet ? s.camKetThu + " (" + fmtPct(s.camKetThu / s.camKet, 0) + ")" : "—"),
     ];
     const nCols = SALE_COLS.length + 1;
+    const saleRow = (s, i, indent) => h("tr", {
+      key: s.nv, className: "group cursor-pointer " + ROW_BG(i) + " hover:bg-[#eef5ff]",
+      onClick: () => R.navigate("/giai-trinh", { ky, nv: s.nv }), title: "Mở danh sách giải trình của " + s.nv,
+    },
+      h("td", { className: T.td + " whitespace-nowrap " + (indent ? "pl-7 " : "") + STICKY_L + " " + ROW_BG(i) + " " + ROW_HOVER },
+        h("span", { className: "inline-flex items-center gap-1 font-medium text-blue-700 group-hover:underline" }, s.nv,
+          h(UI.I.ChevronRight, { size: 13, className: "opacity-0 group-hover:opacity-100" }))),
+      ...cells(s));
+    const allOpen = teams.every((t) => !closed[t.key]);
     return h(UI.Panel, {
       title: "Công nợ & giải trình theo sale · " + fmtKyLabel(ky),
-      subtitle: "Triệu đồng · bấm tiêu đề cột để sắp xếp · bấm vào sale để mở danh sách giải trình",
+      subtitle: "Triệu đồng · bấm tiêu đề cột để sắp xếp" + (grp === "team" ? " (trong từng team)" : "") + " · bấm vào sale để mở danh sách giải trình",
     },
       h("div", { className: "flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-2" },
         h(UI.SearchInput, { value: q, onChange: setQ, placeholder: "Tìm sale…", className: "w-56" }),
         h(UI.Segmented, { value: only, onChange: setOnly, options: [
           { key: "all", label: "Tất cả sale", count: all.filter(hitQ).length },
           { key: "chua", label: "Còn KH chưa giải trình", count: all.filter((s) => hitQ(s) && chua(s)).length },
-        ] })),
+        ] }),
+        h("div", { className: "flex-1" }),
+        h(UI.Segmented, { value: grp, onChange: setGrp, options: [{ key: "team", label: "Theo team" }, { key: "flat", label: "Danh sách sale" }] }),
+        grp === "team" && teams.length > 1 && h("button", { type: "button", className: UI.btn.secondary,
+          onClick: () => setClosed(allOpen ? Object.fromEntries(teams.map((t) => [t.key, true])) : {}) }, allOpen ? "Thu gọn tất cả" : "Mở tất cả")),
       h("div", { className: "scroll-shadow overflow-auto", style: SCROLL_STYLE }, h("table", { className: T.table },
         h("thead", { className: "sticky top-0 z-10" },
           h("tr", { className: T.headRow },
@@ -445,14 +488,20 @@
             SALE_COLS.map((c) => sortTh({ c })))),
         h("tbody", null,
           !rows.length && h("tr", null, h("td", { colSpan: nCols, className: "px-4 py-10 text-center text-slate-400" }, "Không có sale phù hợp")),
-          rows.map((s, i) => h("tr", {
-            key: s.nv, className: "group cursor-pointer " + ROW_BG(i) + " hover:bg-[#eef5ff]",
-            onClick: () => R.navigate("/giai-trinh", { ky, nv: s.nv }), title: "Mở danh sách giải trình của " + s.nv,
-          },
-            h("td", { className: T.td + " whitespace-nowrap " + STICKY_L + " " + ROW_BG(i) + " " + ROW_HOVER },
-              h("span", { className: "inline-flex items-center gap-1 font-medium text-blue-700 group-hover:underline" }, s.nv,
-                h(UI.I.ChevronRight, { size: 13, className: "opacity-0 group-hover:opacity-100" }))),
-            ...cells(s)))),
+          grp === "team"
+            ? teams.flatMap((t) => {
+              const cl = !!closed[t.key];
+              const head = h("tr", { key: "g:" + t.key, className: "cursor-pointer border-t border-slate-200 bg-blue-50 font-semibold",
+                onClick: () => setClosed((c) => ({ ...c, [t.key]: !c[t.key] })), title: cl ? "Bấm để mở nhóm" : "Bấm để thu gọn nhóm" },
+                h("td", { className: T.td + " whitespace-nowrap bg-blue-50 " + STICKY_L },
+                  h("span", { className: "inline-flex items-center gap-1.5" },
+                    h(cl ? UI.I.ChevronRight : UI.I.ChevronDown, { size: 14, className: "text-blue-600" }),
+                    t.label,
+                    h("span", { className: "font-normal text-slate-500" }, "· " + t.rows.length + " sale"))),
+                ...cells(sumRows(t.rows), true));
+              return cl ? [head] : [head, ...t.rows.map((s, i) => saleRow(s, i, true))];
+            })
+            : rows.map((s, i) => saleRow(s, i, false))),
         rows.length > 1 && h("tfoot", { className: "sticky bottom-0 z-10" },
           h("tr", { className: "border-t-2 border-slate-300 bg-slate-100 font-semibold shadow-[0_-1px_0_#ccd0d5]" },
             h("td", { className: T.td + " whitespace-nowrap bg-slate-100 " + STICKY_L }, "Tổng (" + rows.length + " sale)"),
