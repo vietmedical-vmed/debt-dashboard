@@ -15,7 +15,7 @@
   const { fmtTr, fmtPct, fmtKyLabel } = UI;
 
   const SO_THANG_MIN = 3;   // timeline hiện tối thiểu 3 tháng sau kỳ báo cáo
-  const SO_THANG_MAX = 12;  // sau 12 tháng gộp thành 1 cột "Sau …"
+  const SO_COT_MAX = 12;    // timeline tối đa 12 cột tính từ cột "Đã qua"; phần sau gộp vào cột cuối
   const SO_KY_LICH_SU = 6;  // số kỳ đối chiếu cam kết với thực thu
   const NHOM_NO = ["A1", "A2", "A3", "A4"];
   // Màu nhóm nợ: A4 (xấu nhất) đỏ, nằm dưới cùng cột chồng.
@@ -64,14 +64,18 @@
       if (thieu > 0.5) { chuaKh += thieu; buChua.set(x.nganh_hang, (buChua.get(x.nganh_hang) || 0) + thieu); }
       if (no > 0.5 && !x.gt) nChua++;
     }
-    // Cột timeline: [đã qua] + tháng ky+1 … cuối + [sau].
+    // Cột timeline: [đã qua] + tháng ky+1 … ; tối đa SO_COT_MAX cột kể cả "Đã qua".
+    // Quá số cột: cột cuối gộp từ tháng đó trở đi ("Từ Tmm/yy").
+    const coQua = lines.some((l) => l.thang <= ky);
+    const soThang = SO_COT_MAX - (coQua ? 1 : 0);
     const maxThang = lines.reduce((m, l) => (l.thang > m ? l.thang : m), addMonth(ky, SO_THANG_MIN));
-    const cuoi = diffMonth(ky, maxThang) > SO_THANG_MAX ? addMonth(ky, SO_THANG_MAX) : maxThang;
+    const gop = diffMonth(ky, maxThang) > soThang;
+    const cuoi = gop ? addMonth(ky, soThang) : maxThang;
     const buckets = [];
-    if (lines.some((l) => l.thang <= ky)) buckets.push({ k: "qua", label: "Đã qua (≤ " + thangLabel(ky) + ")", short: "Đã qua" });
-    for (let i = 1; i <= diffMonth(ky, cuoi); i++) { const t = addMonth(ky, i); buckets.push({ k: t, label: "Tháng " + t.slice(5) + "/" + t.slice(0, 4), short: thangLabel(t) }); }
-    if (lines.some((l) => l.thang > cuoi)) buckets.push({ k: "sau", label: "Sau " + thangLabel(cuoi), short: "Sau " + thangLabel(cuoi) });
-    const bucketOf = (t) => (t <= ky ? "qua" : t > cuoi ? "sau" : t);
+    if (coQua) buckets.push({ k: "qua", label: "Đã qua (≤ " + thangLabel(ky) + ")", short: "Đã qua" });
+    for (let i = 1; i <= diffMonth(ky, cuoi) - (gop ? 1 : 0); i++) { const t = addMonth(ky, i); buckets.push({ k: t, label: "Tháng " + t.slice(5) + "/" + t.slice(0, 4), short: thangLabel(t) }); }
+    if (gop) buckets.push({ k: "sau", label: "Từ tháng " + cuoi.slice(5) + "/" + cuoi.slice(0, 4) + " trở đi", short: "Từ " + thangLabel(cuoi) });
+    const bucketOf = (t) => (t <= ky ? "qua" : gop && t >= cuoi ? "sau" : t);
     for (const l of lines) { l.b = bucketOf(l.thang); l.cach = diffMonth(ky, l.thang); }
     const tong = lines.reduce((t, l) => t + l.tien, 0);
     const trong3 = lines.filter((l) => l.cach <= 3).reduce((t, l) => t + l.tien, 0);

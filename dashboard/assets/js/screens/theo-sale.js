@@ -80,11 +80,24 @@
     }
     return { nhom, items, sub, tong, nKh: new Set(items.map((x) => x.ma_kh)).size, need: kh.size, done: [...kh.values()].filter(Boolean).length };
   }
+  // Tổng tiền dự kiến thu trong giải trình của các dòng đang hiện. Bản chung (chưa tách nhóm) hiện ở cả A2–A4
+  // nhưng chỉ có 1 số tiền → mỗi đơn vị giải trình chỉ cộng 1 lần.
   function grandOf(groups) {
-    const grand = {}; let grandTong = 0;
-    for (const g of groups) { for (const [k, v] of Object.entries(g.sub)) grand[k] = (grand[k] || 0) + v; grandTong += g.tong; }
-    return { grand, grandTong };
+    const grand = {}; let grandTong = 0, duKien = 0;
+    const legacy = new Set();
+    for (const g of groups) {
+      for (const [k, v] of Object.entries(g.sub)) grand[k] = (grand[k] || 0) + v;
+      grandTong += g.tong;
+      for (const x of g.items) for (const { k, sec } of x.gt.items) {
+        const tien = sec ? Number(sec.so_tien) || 0 : 0;
+        if (!tien) continue;
+        if (D.isLegacyGt(k.gt)) { if (legacy.has(k.key)) continue; legacy.add(k.key); }
+        duKien += tien;
+      }
+    }
+    return { grand, grandTong, duKien };
   }
+  const duKienText = (o) => fmtTr(o.duKien, 1) + " tr (" + fmtPct(o.grandTong ? o.duKien / o.grandTong : null) + ")";
 
   // mode "team": cột BU → team (mặc định, giống file Excel); "bu": gộp team về BU cho bảng hẹp.
   function buildPivot(data, f, mode = "team") {
@@ -213,7 +226,7 @@
       aoa.push([g.nhom, ...pv.cols.map((c) => g.sub[c.key] || null), g.tong, groupText(g), "", ""]);
       for (const x of g.items) aoa.push(["   " + x.ten_kh + (x.split ? " — người giải trình: " + x.nhom_label : ""), ...pv.cols.map((c) => x.cells[c.key] || null), x.tong, gtText(x.gt), x.gt.chi_tiet, x.gt.thang]);
     }
-    aoa.push(["Tổng cộng", ...pv.cols.map((c) => pv.grand[c.key] || null), pv.grandTong, "", "", ""]);
+    aoa.push(["Tổng cộng", ...pv.cols.map((c) => pv.grand[c.key] || null), pv.grandTong, "", "Đã có dự kiến thu", duKienText(pv)]);
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!cols"] = [{ wch: 55 }, ...pv.cols.map(() => ({ wch: 16 })), { wch: 16 }, { wch: 18 }, { wch: 70 }, { wch: 14 }];
     const wb = XLSX.utils.book_new();
@@ -348,7 +361,9 @@
             h("td", { className: T.td + " bg-slate-100 " + STICKY_L }, vw.active ? "Tổng (đang lọc)" : "Tổng cộng"),
             pv.cols.map((c, i) => h("td", { key: c.key, className: T.num + border(i) }, v(vw.grand[c.key]))),
             h("td", { className: T.num + BL }, v(vw.grandTong)),
-            h("td", { className: T.td + BL, colSpan: 3 }))))),
+            h("td", { className: T.td + BL + " text-right text-[12px] font-semibold text-slate-600", colSpan: 2 }, "Đã có dự kiến thu",
+              h(UI.Hint, { size: 12, text: "Tổng số tiền dự kiến thu trong giải trình của các dòng đang hiện.\n% = trên tổng công nợ quá hạn A1–A4 ở cột Tổng." })),
+            h("td", { className: T.td + BL + " whitespace-nowrap tabular-nums" }, duKienText(vw)))))),
       sel && Modal && h(Modal, { k: sel, data, kyMeta, onClose: () => setOpenKey(null), onSaved: patchGt,
         canEdit: canEditKey(sel.key), canApprove: false }));
   }
