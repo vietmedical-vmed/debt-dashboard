@@ -42,6 +42,16 @@
     return D.gtLines(gt).map((l) => ({ n: l.n || "chung", thang: THANG_RE.test(l.thang_du_kien || "") ? l.thang_du_kien : null, tien: Number(l.so_tien) || 0, ke_hoach: l.ke_hoach || "" }));
   }
 
+  // Team của đơn vị giải trình = team (dm_ps qua get_ky ps_dir) của sale trong đơn vị; nhiều sale lấy sale đầu có team.
+  const MIEN_ORDER = { "Miền Bắc": 1, "Miền Trung": 2, "Miền Nam": 3 };
+  function teamOfUnit(dir, nvs) {
+    const d = [...nvs].sort().map((nv) => dir.get(nv)).find((x) => x && (x.team || x.area));
+    if (!d) return { key: "~", label: "Chưa có trong dm_ps", rank: [9, ""] };
+    // Team trùng tên BU (THNS & CSVT ở nhiều miền) → ghi thêm miền.
+    const label = d.team && d.team !== d.bu ? d.team : [d.team, d.area].filter(Boolean).join(" · ");
+    return { key: [d.area, d.team].join("|"), label, rank: [MIEN_ORDER[d.area] || 8, d.team || ""] };
+  }
+
   // Dự kiến thu của kỳ đang xem.
   function buildPlan(data, f) {
     const ky = data.meta.ky;
@@ -51,14 +61,16 @@
     const buChua = new Map();
     // Theo người giải trình × BU: dư nợ A1–A4, phần chưa có kế hoạch, tiền dự kiến theo cột timeline.
     const nguoi = new Map();
+    const dir = new Map((data.ps_dir || []).map((d) => [d.ten_nv, d]));
     for (const x of khach) {
       const no = NHOM_NO.reduce((t, n) => t + (x[n] || 0), 0);
       if (no <= 0.5 && !x.gt) continue;
       duNo += no;
       const ten = x.nhom_label || x.ten_nv || "—";
-      const pk = x.nganh_hang + "\u0001" + ten;
+      const team = teamOfUnit(dir, x.nv);
+      const pk = x.nganh_hang + "\u0001" + team.key + "\u0001" + ten;
       let ng = nguoi.get(pk);
-      if (!ng) nguoi.set(pk, ng = { pk, nganh: x.nganh_hang, ten, duNo: 0, chua: 0, tong: 0, b: {}, kh: new Set() });
+      if (!ng) nguoi.set(pk, ng = { pk, nganh: x.nganh_hang, team, ten, duNo: 0, chua: 0, tong: 0, b: {}, kh: new Set() });
       ng.duNo += no;
       ng.kh.add(x.ma_kh);
       let planned = 0;
@@ -241,22 +253,30 @@
             all ? "Thu gọn" : "Xem thêm " + (units.length - 12) + " khách hàng")));
   }
 
-  // Bảng dự kiến thu theo tháng của từng người giải trình, nhóm theo BU. Cột tháng giống timeline.
+  // Bảng dự kiến thu theo tháng của từng người giải trình, nhóm BU → team. Cột tháng giống timeline.
   const sumNguoi = (rows, buckets) => rows.reduce((t, r) => {
     t.duNo += r.duNo; t.chua += r.chua; t.tong += r.tong;
     for (const b of buckets) t.b[b.k] = (t.b[b.k] || 0) + (r.b[b.k] || 0);
     return t;
   }, { duNo: 0, chua: 0, tong: 0, b: {} });
 
+  const cmpRank = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; } return 0; };
+  // BU (ngành hàng) theo dư nợ giảm dần → team theo miền, tên → người giải trình theo dự kiến thu giảm dần.
   function nhomBU(p) {
     const by = new Map();
     for (const r of p.nguoi) {
-      if (!by.has(r.nganh)) by.set(r.nganh, { nganh: r.nganh, rows: [] });
-      by.get(r.nganh).rows.push(r);
+      if (!by.has(r.nganh)) by.set(r.nganh, { nganh: r.nganh, rows: [], teams: new Map() });
+      const g = by.get(r.nganh);
+      g.rows.push(r);
+      if (!g.teams.has(r.team.key)) g.teams.set(r.team.key, { ...r.team, rows: [] });
+      g.teams.get(r.team.key).rows.push(r);
     }
     const groups = [...by.values()].map((g) => {
-      g.rows.sort((a, b) => b.tong - a.tong || b.duNo - a.duNo || a.ten.localeCompare(b.ten, "vi"));
-      return { ...g, sub: sumNguoi(g.rows, p.buckets) };
+      const teams = [...g.teams.values()].map((t) => {
+        t.rows.sort((a, b) => b.tong - a.tong || b.duNo - a.duNo || a.ten.localeCompare(b.ten, "vi"));
+        return { ...t, sub: sumNguoi(t.rows, p.buckets) };
+      }).sort((a, b) => cmpRank(a.rank, b.rank) || a.label.localeCompare(b.label, "vi"));
+      return { nganh: g.nganh, rows: g.rows, teams, sub: sumNguoi(g.rows, p.buckets) };
     }).sort((a, b) => b.sub.duNo - a.sub.duNo);
     return { groups, grand: sumNguoi(p.nguoi, p.buckets) };
   }
@@ -264,10 +284,13 @@
   function exportNguoi(p, groups, grand) {
     const tr = (v) => (v ? Math.round(v / 1e5) / 10 : null);
     const line = (ten, r) => [ten, ...p.buckets.map((b) => tr(r.b[b.k])), tr(r.tong), tr(r.duNo), r.duNo ? Math.round((1000 * Math.min(r.tong, r.duNo)) / r.duNo) / 10 : null, tr(r.chua)];
-    const aoa = [["BU / Người giải trình", ...p.buckets.map((b) => b.label), "Tổng dự kiến thu", "Dư nợ A1–A4", "% có kế hoạch", "Chưa có kế hoạch"]];
+    const aoa = [["BU / Team / Người giải trình", ...p.buckets.map((b) => b.label), "Tổng dự kiến thu", "Dư nợ A1–A4", "% có kế hoạch", "Chưa có kế hoạch"]];
     for (const g of groups) {
       aoa.push(line(UI.buName(g.nganh), g.sub));
-      for (const r of g.rows) aoa.push(line("   " + r.ten, r));
+      for (const t of g.teams) {
+        aoa.push(line("   " + t.label, t.sub));
+        for (const r of t.rows) aoa.push(line("      " + r.ten, r));
+      }
     }
     aoa.push(line("Tổng cộng", grand));
     const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -301,7 +324,7 @@
     ];
     return h(UI.Panel, {
       title: "Dự kiến thu theo tháng của người giải trình (triệu đồng)",
-      subtitle: p.nguoi.length + " người giải trình × BU · % có kế hoạch = dự kiến thu / dư nợ A1–A4 · Bấm tên tháng hoặc ô số để xem khách hàng của tháng đó",
+      subtitle: p.nguoi.length + " người giải trình · nhóm BU → team · % có kế hoạch = dự kiến thu / dư nợ A1–A4 · Bấm tên tháng hoặc ô số để xem khách hàng của tháng đó",
       right: p.nguoi.length > 0 && h("button", { type: "button", onClick: () => exportNguoi(p, groups, grand), className: UI.btn.secondary }, h(UI.I.Download, { size: 14 }), "Xuất Excel"),
     }, !p.nguoi.length
       ? h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" }, "Không có dư nợ quá hạn.")
@@ -315,14 +338,18 @@
                   className: "uppercase tracking-wide hover:text-blue-700" }, b.short))),
               ["Tổng dự kiến", "Dư nợ A1–A4", "% có KH", "Chưa có KH"].map((x, i) => h("th", { key: x, className: T.th() + " bg-slate-50" + (i < 2 ? BL : "") }, x)))),
           groups.map((g) => h(React.Fragment, { key: g.nganh },
-            groups.length > 1 && h("tr", { className: "border-t border-slate-200 bg-slate-100/70 font-semibold text-slate-700" },
-              h("td", { className: T.td + " " + STICKY + " bg-slate-100" }, UI.buName(g.nganh), h("span", { className: "ml-2 text-[11px] font-normal text-slate-500" }, g.rows.length + " người")),
+            groups.length > 1 && h("tr", { className: "border-t border-slate-200 bg-slate-100 font-semibold text-slate-800" },
+              h("td", { className: T.td + " " + STICKY + " bg-slate-100" }, UI.buName(g.nganh), h("span", { className: "ml-2 text-[11px] font-normal text-slate-500" }, g.teams.length + " team · " + g.rows.length + " người")),
               cells(g.sub, true)),
-            g.rows.map((r, i) => h("tr", { key: r.pk, className: T.row(i) + " border-t border-slate-100" },
-              h("td", { className: T.td + " " + STICKY + (i % 2 ? " bg-slate-50" : " bg-white") },
-                h("div", { className: "max-w-[260px] truncate font-medium text-slate-800", title: r.ten }, r.ten),
-                h("div", { className: "text-[11px] text-slate-400" }, r.kh.size + " KH")),
-              cells(r, false))))),
+            g.teams.map((t) => h(React.Fragment, { key: t.key },
+              h("tr", { className: "border-t border-slate-200 bg-slate-50 font-semibold text-slate-700" },
+                h("td", { className: T.td + " " + STICKY + " bg-slate-50 pl-6" }, t.label, h("span", { className: "ml-2 text-[11px] font-normal text-slate-500" }, t.rows.length + " người")),
+                cells(t.sub, true)),
+              t.rows.map((r) => h("tr", { key: r.pk, className: "border-t border-slate-100 bg-white hover:bg-blue-50/40" },
+                h("td", { className: T.td + " " + STICKY + " bg-white pl-9" },
+                  h("div", { className: "max-w-[260px] truncate font-medium text-slate-800", title: r.ten }, r.ten),
+                  h("div", { className: "text-[11px] text-slate-400" }, r.kh.size + " KH")),
+                cells(r, false))))))),
           h("tfoot", { className: "sticky bottom-0 z-[2]" },
             h("tr", { className: "border-t-2 border-slate-300 bg-slate-100 font-semibold text-slate-800" },
               h("td", { className: T.td + " " + STICKY + " bg-slate-100" }, "Tổng cộng"),
