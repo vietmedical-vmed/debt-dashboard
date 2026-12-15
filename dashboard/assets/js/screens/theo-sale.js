@@ -236,7 +236,7 @@
 
   const MODE_KEY = "debt.tonghop.mode";
 
-  function Pivot({ data, f, patchGt, kyMeta }) {
+  function Pivot({ data, f, patchGt, refetch, kyMeta }) {
     // Kỳ A1 không bắt buộc giải trình → nhóm A1 mặc định thu gọn.
     const [closed, setClosed] = useState(() => (D.a1BatBuoc(data.meta.ky) ? {} : { A1: true }));
     const [openKey, setOpenKey] = useState(null);
@@ -364,7 +364,7 @@
             h("td", { className: T.td + BL + " text-right text-[12px] font-semibold text-slate-600", colSpan: 2 }, "Đã có dự kiến thu",
               h(UI.Hint, { size: 12, text: "Tổng số tiền dự kiến thu trong giải trình của các dòng đang hiện.\n% = trên tổng công nợ quá hạn A1–A4 ở cột Tổng." })),
             h("td", { className: T.td + BL + " whitespace-nowrap tabular-nums" }, duKienText(vw)))))),
-      sel && Modal && h(Modal, { k: sel, data, kyMeta, onClose: () => setOpenKey(null), onSaved: patchGt,
+      sel && Modal && h(Modal, { k: sel, data, kyMeta, onClose: () => setOpenKey(null), onSaved: patchGt, onReload: refetch,
         canEdit: canEditKey(sel.key), canApprove: false }));
   }
 
@@ -532,7 +532,7 @@
   // Mọi role đều vào được; debt-api đã lọc số liệu theo quyền (admin/manager: tất cả; area manager: các cặp KH × ngành
   // có sale mình phụ trách; product_manager: theo ngành; sale: KH của mình). Nút "+ Giải trình" chỉ hiện khi được sửa.
   function TongHop() {
-    return h(D.KyScreen, null, ({ data, f, patchGt, kyMeta }) => h(Pivot, { data, f, patchGt, kyMeta }));
+    return h(D.KyScreen, null, ({ data, f, patchGt, refetch, kyMeta }) => h(Pivot, { data, f, patchGt, refetch, kyMeta }));
   }
   R.register("/tong-hop", TongHop);
 })();

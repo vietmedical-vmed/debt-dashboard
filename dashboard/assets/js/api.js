@@ -68,6 +68,8 @@
       trang_thai_khong_hop_le: "Trạng thái giải trình không cho phép thao tác này",
       not_found: "Không tìm thấy dữ liệu",
       batch_khong_hop_le: "Lần nạp file không hợp lệ hoặc đã kết thúc",
+      sale_khong_hop_le: "Sale nhận hóa đơn không có trong danh mục PS",
+      khong_co_hd_chuyen: "Không có hóa đơn nào cần chuyển (đã thuộc sale này hoặc không còn trong dữ liệu)",
       unknown_action: "Máy chủ chưa cập nhật chức năng này (cần deploy lại debt-api)",
     })[s] || s;
   }

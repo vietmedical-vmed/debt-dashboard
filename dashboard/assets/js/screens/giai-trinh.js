@@ -9,7 +9,64 @@
   const C = window.DEBT_CONFIG;
   const { T, fmtTr, fmtPct, fmtDate, fmtKyLabel, btn } = UI;
 
-  const ACTION_LABEL = { luu: "Lưu nháp", gui: window.DEBT_CONFIG.PHE_DUYET ? "Gửi duyệt" : "Lưu giải trình", duyet: "Duyệt", tra_lai: "Trả lại", chuyen_hd: "Chuyển HĐ" };
+  const ACTION_LABEL = { luu: "Lưu nháp", gui: window.DEBT_CONFIG.PHE_DUYET ? "Gửi duyệt" : "Lưu giải trình", duyet: "Duyệt", tra_lai: "Trả lại", chuyen_hd: "Chuyển HĐ đi", nhan_hd: "Nhận HĐ" };
+  // Chi tiết 1 dòng lịch sử thao tác (trả lại: nhận xét; chuyển / nhận HĐ: số HĐ, sale, lý do).
+  function logDetail(l) {
+    const c = l.noi_dung;
+    if (!c) return "";
+    if (l.hanh_dong === "tra_lai" && c.nhan_xet) return " — " + c.nhan_xet;
+    if (l.hanh_dong === "chuyen_hd" || l.hanh_dong === "nhan_hd") {
+      const hd = (c.so_hd || []).join(", ");
+      return " — HĐ " + hd + (l.hanh_dong === "chuyen_hd" ? " sang " + (c.den_nv || "?") : " từ " + (c.tu_nv || []).join(", ")) + (c.ly_do ? " (" + c.ly_do + ")" : "");
+    }
+    return "";
+  }
+
+  // Admin chuyển hóa đơn đã tích sang sale khác (file kế toán ghi nhầm tên sale). Gọi debt-api chuyen_hd.
+  function ChuyenBar({ k, data, hdSel, dsSale, onDone, onCancel }) {
+    const [den, setDen] = useState("");
+    const [lyDo, setLyDo] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [msg, setMsg] = useState(null);
+    const cur = new Set(k.nv.map((x) => x.toLowerCase()));
+    const opts = dsSale.filter((x) => !cur.has(x.ten_nv.toLowerCase()));
+    const groups = [];
+    for (const x of opts) {
+      const g = (x.bu || "Khác") + (x.active ? "" : " · không còn Active");
+      let grp = groups.find((y) => y.g === g);
+      if (!grp) groups.push(grp = { g, list: [] });
+      grp.list.push(x);
+    }
+    const tong = hdSel.reduce((t, r) => t + (Number(r.con_no) || 0), 0);
+    const go = async () => {
+      if (!window.confirm("Chuyển " + hdSel.length + " hóa đơn (" + fmtTr(tong, 1) + " tr) của " + k.ten_nv + " sang " + den + "?\n\n"
+        + "Giải trình đã lưu của " + k.ten_nv + " sẽ bỏ tích các hóa đơn này. " + den + " sẽ thấy hóa đơn trong phần giải trình của mình.")) return;
+      setBusy(true); setMsg(null);
+      try {
+        const r = await api("chuyen_hd", { ky: data.meta.ky, ma_kh: k.ma_kh, nganh_hang: k.nganh_hang, so_hd: hdSel.map((x) => x.so_hd), ten_nv: den, ly_do: lyDo });
+        onDone("Đã chuyển " + r.chuyen + " hóa đơn sang " + r.den_nv + ".");
+      } catch (e) { setMsg(errorText(e.message)); setBusy(false); }
+    };
+    return h("div", { className: "flex flex-col gap-2 border-b border-orange-200 bg-orange-50 px-4 py-3" },
+      h("div", { className: "text-[12px] text-orange-900" },
+        h("b", null, "Chuyển hóa đơn sang sale khác"), " (khi file kế toán ghi nhầm tên sale). Tích các hóa đơn cần chuyển trong bảng bên dưới: ",
+        h("b", null, hdSel.length + " hóa đơn · " + fmtTr(tong, 1) + " tr"), "."),
+      h("div", { className: "flex flex-wrap items-end gap-2" },
+        h("label", { className: "min-w-[240px] flex-1" }, h("span", { className: UI.fieldLabel }, "Sale nhận hóa đơn *"),
+          h("select", { value: den, onChange: (e) => setDen(e.target.value), className: UI.input },
+            h("option", { value: "" }, "— Chọn sale —"),
+            groups.map((g) => h("optgroup", { key: g.g, label: UI.buName(g.g) },
+              g.list.map((x) => h("option", { key: x.ten_nv, value: x.ten_nv }, x.ten_nv + (x.team ? " · " + x.team : ""))))))),
+        h("label", { className: "min-w-[240px] flex-[2]" }, h("span", { className: UI.fieldLabel }, "Lý do"),
+          h("input", { value: lyDo, onChange: (e) => setLyDo(e.target.value), className: UI.input, maxLength: 500, placeholder: "Vd: file kế toán ghi nhầm sale, HĐ của …" })),
+        h("button", { type: "button", disabled: busy || !den || !hdSel.length, onClick: go,
+          className: "inline-flex items-center gap-1.5 rounded-md bg-orange-600 px-3.5 py-1.5 text-[13px] font-semibold text-white hover:bg-orange-700 disabled:opacity-50" },
+          h(UI.I.ArrowRight, { size: 14 }), "Chuyển " + (hdSel.length || "") + " HĐ"),
+        h("button", { type: "button", disabled: busy, onClick: onCancel, className: btn.secondary }, "Huỷ")),
+      msg && h(UI.ErrorBox, null, msg),
+      h("div", { className: "text-[11px] text-orange-800/80" },
+        "Giải trình đã lưu của sale hiện tại bỏ tích các hóa đơn này và trừ số nợ (vẫn tính là đã giải trình). Nạp lại file cùng kỳ vẫn giữ việc chuyển, trừ khi file mới đã sửa tên sale."));
+  }
 
   // Hóa đơn hiện trong popup: A1–A4 (A1 bắt buộc giải trình hay không tùy kỳ, xem D.nhomGt).
   const HD_GT = ["A1", "A2", "A3", "A4"];
@@ -192,7 +249,7 @@
   }
 
   // ── Popup chi tiết 1 KH × sale ────────────────────────────────────
-  function KhachModal({ k, data, kyMeta, onClose, onSaved, canEdit, canApprove }) {
+  function KhachModal({ k, data, kyMeta, onClose, onSaved, onReload, canEdit, canApprove }) {
     const [det, setDet] = useState(null);
     const [err, setErr] = useState(null);
     const [tick, setTick] = useState(0);
@@ -218,10 +275,25 @@
       const saved0 = g ? (g.theo_nhom ? Object.values(g.theo_nhom).flatMap((x) => (x && x.hd_chon) || []) : g.hd_chon || []) : [];
       if (saved0.length) setChon(new Set(saved0));
     }, [det]);
-    const setMany = (list, on) => setChon((s) => { const n = new Set(s); for (const x of list) { if (on) n.add(x); else n.delete(x); } return n; });
-    const toggle = (key) => setChon((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+    // Chế độ chuyển hóa đơn (admin): ô tích trong bảng chọn hóa đơn cần chuyển, tách khỏi tích "dự kiến thu".
+    const [cmode, setCmode] = useState(false);
+    const [chonC, setChonC] = useState(() => new Set());
+    const [cMsg, setCMsg] = useState(null);
+    const canChuyen = !!(det && det.ds_sale && det.ds_sale.length) && !(kyMeta && kyMeta.khoa);
+    const manyOf = (setter) => (list, on) => setter((s) => { const n = new Set(s); for (const x of list) { if (on) n.add(x); else n.delete(x); } return n; });
+    const setManyThu = manyOf(setChon);
+    const sel = cmode ? chonC : chon;
+    const setMany = manyOf(cmode ? setChonC : setChon);
+    const toggle = (key) => (cmode ? setChonC : setChon)((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
     const nChon = keys.filter((x) => chon.has(x)).length;
-    const allOn = hd.length > 0 && nChon === hd.length;
+    const nSel = keys.filter((x) => sel.has(x)).length;
+    const allOn = hd.length > 0 && nSel === hd.length;
+    const hdChuyen = hd.filter((_, i) => chonC.has(keys[i]));
+    const chuyenXong = (text) => {
+      setCmode(false); setChonC(new Set()); setCMsg(text);
+      setTick((t) => t + 1);
+      if (onReload) onReload();
+    };
     // Theo nhóm nợ: danh sách khoá, số đã chọn, tổng tiền
     const byNhom = {};
     hd.forEach((r, i) => { (byNhom[r.nhom_no] = byNhom[r.nhom_no] || []).push({ r, key: keys[i] }); });
@@ -234,11 +306,12 @@
       picks[n] = {
         n: sel.length, total: list.length, keys: sel.map((x) => x.key), sum: sel.reduce((t, x) => t + (Number(x.r.con_no) || 0), 0),
         saved: sec && sec.so_tien != null && !savedKeys.some((x) => keys.includes(x)) ? sec.so_tien : null,
-        clear: () => setMany(list.map((x) => x.key), false), selectAll: () => setMany(list.map((x) => x.key), true),
+        clear: () => setManyThu(list.map((x) => x.key), false), selectAll: () => setManyThu(list.map((x) => x.key), true),
       };
     }
     const sumChon = D.NHOM_GT_ORDER.reduce((t, n) => t + picks[n].sum, 0);
     const cb = "h-4 w-4 cursor-pointer accent-blue-600 align-middle";
+    const cbC = "h-4 w-4 cursor-pointer accent-orange-600 align-middle";
     const lichSu = det ? det.lich_su.filter((g) => g.ky !== data.meta.ky) : [];
     const stat = (label, v, cls = "") => h("div", { className: "rounded-md border border-slate-200 bg-white px-3 py-2" },
       h("div", { className: "text-[10px] uppercase tracking-wide text-slate-400" }, label), h("div", { className: "text-[15px] font-semibold tabular-nums " + cls }, v));
@@ -273,34 +346,42 @@
                 g.nhan_xet && h("div", { className: "text-slate-500" }, h("b", null, "Nhận xét QL: "), g.nhan_xet)))))),
           h("div", { className: "min-w-0 xl:col-span-3" },
             h(UI.Panel, { title: "Hóa đơn quá hạn (A1–A4)" + (a1Req ? "" : " · A1 không bắt buộc giải trình"),
-              subtitle: det ? hd.length + " hóa đơn · triệu đồng · tích hóa đơn để tính tiền thu của nhóm nợ đó" + (nChon ? " · đã chọn " + nChon + " (" + fmtTr(sumChon, 1) + " tr)" : "") : null },
+              subtitle: det ? hd.length + " hóa đơn · triệu đồng · " + (cmode ? "tích hóa đơn cần chuyển sang sale khác" : "tích hóa đơn để tính tiền thu của nhóm nợ đó" + (nChon ? " · đã chọn " + nChon + " (" + fmtTr(sumChon, 1) + " tr)" : "")) : null,
+              right: canChuyen && !cmode && hd.length > 0 && h("button", { type: "button", onClick: () => { setCmode(true); setCMsg(null); }, className: btn.secondary,
+                title: "File kế toán ghi nhầm tên sale: chuyển hóa đơn cho người giải trình khác" }, h(UI.I.ArrowRight, { size: 14 }), "Chuyển HĐ sang sale khác") },
+              cMsg && h("div", { className: "flex items-center gap-1.5 border-b border-green-200 bg-green-50 px-4 py-2 text-[13px] text-green-800" }, h(UI.I.Check, { size: 14 }), cMsg),
+              cmode && det && h(ChuyenBar, { k, data, hdSel: hdChuyen, dsSale: det.ds_sale || [], onDone: chuyenXong, onCancel: () => { setCmode(false); setChonC(new Set()); } }),
               err ? h("div", { className: "p-4" }, h(UI.ErrorBox, null, err))
                 : !det ? h(UI.LoadingBlock, null)
                 : h("div", { className: "scroll-shadow max-h-[calc(100vh-330px)] min-h-[260px] overflow-auto" }, h("table", { className: T.table },
                     h("thead", { className: "sticky top-0 z-[1]" }, h("tr", { className: T.headRow },
                       h("th", { className: "w-9 bg-slate-50 px-3 py-2 text-center" },
-                        h(TriCheck, { on: allOn, some: nChon > 0, onChange: () => setMany(keys, !allOn), disabled: !hd.length, cls: cb, title: allOn ? "Bỏ chọn tất cả" : "Chọn tất cả hóa đơn" })),
+                        h(TriCheck, { on: allOn, some: nSel > 0, onChange: () => setMany(keys, !allOn), disabled: !hd.length, cls: cmode ? cbC : cb, title: allOn ? "Bỏ chọn tất cả" : "Chọn tất cả hóa đơn" })),
                       ["Số HĐ", "Ngày HĐ", "Đến hạn", "Quá hạn", "Nhóm", "Sale", "Còn nợ", "Chứng từ"].map((x, i) => h("th", { key: x, className: T.th(i === 3 || i === 6) + " bg-slate-50" }, x)))),
                     h("tbody", null, D.NHOM_GT_ORDER.filter((n) => byNhom[n]).flatMap((n) => {
                       const list = byNhom[n], p = picks[n];
                       const tong = list.reduce((t, x) => t + (Number(x.r.con_no) || 0), 0);
+                      const gSel = list.filter((x) => sel.has(x.key));
+                      const gAll = gSel.length === list.length;
+                      const gSum = gSel.reduce((t, x) => t + (Number(x.r.con_no) || 0), 0);
                       return [
                         h("tr", { key: "g" + n, className: "border-t border-slate-200 " + (isTrenAT(n) ? "bg-red-50/60" : "bg-amber-50/60") },
                           h("td", { className: "px-3 py-1.5 text-center" },
-                            h(TriCheck, { on: p.n === p.total, some: p.n > 0, onChange: () => (p.n === p.total ? p.clear() : p.selectAll()), cls: cb, title: "Chọn tất cả hóa đơn " + n })),
+                            h(TriCheck, { on: gAll, some: gSel.length > 0, onChange: () => setMany(list.map((x) => x.key), !gAll), cls: cmode ? cbC : cb, title: "Chọn tất cả hóa đơn " + n })),
                           h("td", { colSpan: 6, className: "px-3 py-1.5 text-[12px] font-semibold text-slate-700" }, NHOM_TEN[n] + " · " + list.length + " hóa đơn",
-                            p.n > 0 && h("span", { className: "ml-2 font-normal text-blue-700" }, "· đã chọn " + p.n + " (" + fmtTr(p.sum, 1) + " tr)")),
+                            gSel.length > 0 && h("span", { className: "ml-2 font-normal " + (cmode ? "text-orange-700" : "text-blue-700") }, "· " + (cmode ? "chuyển " : "đã chọn ") + gSel.length + " (" + fmtTr(gSum, 1) + " tr)")),
                           h("td", { className: T.num + " py-1.5 font-semibold" }, fmtTr(tong, 1)), h("td", null)),
                         ...list.map(({ r, key }, i) => h("tr", { key, onClick: () => toggle(key),
-                          className: "cursor-pointer " + (chon.has(key) ? "bg-blue-50 hover:bg-blue-100/60" : T.row(i)) },
+                          className: "cursor-pointer " + (sel.has(key) ? (cmode ? "bg-orange-50 hover:bg-orange-100/60" : "bg-blue-50 hover:bg-blue-100/60") : T.row(i)) },
                           h("td", { className: "px-3 py-2 text-center", onClick: (e) => e.stopPropagation() },
-                            h("input", { type: "checkbox", checked: chon.has(key), onChange: () => toggle(key), className: cb, "aria-label": "Chọn hóa đơn " + (r.so_hd || i + 1) })),
+                            h("input", { type: "checkbox", checked: sel.has(key), onChange: () => toggle(key), className: cmode ? cbC : cb, "aria-label": (cmode ? "Chọn chuyển hóa đơn " : "Chọn hóa đơn ") + (r.so_hd || i + 1) })),
                           h("td", { className: T.td + " whitespace-nowrap" }, r.so_hd),
                           h("td", { className: T.td + " whitespace-nowrap" }, fmtDate(r.ngay_hd)),
                           h("td", { className: T.td + " whitespace-nowrap" }, fmtDate(r.ngay_den_han)),
                           h("td", { className: T.num }, r.so_ngay_qua_han + " ng"),
                           h("td", { className: T.td }, h(UI.Badge, { tone: isTrenAT(r.nhom_no) ? "red" : "amber" }, r.nhom_no)),
-                          h("td", { className: T.td + " whitespace-nowrap text-[11px]" }, r.ten_nv),
+                          h("td", { className: T.td + " whitespace-nowrap text-[11px]" }, r.ten_nv,
+                            r.ten_nv_goc && h("div", { className: "text-[10px] text-slate-400", title: "Tên sale trong file kế toán (hóa đơn đã chuyển)" }, "KT: " + r.ten_nv_goc)),
                           h("td", { className: T.num }, fmtTr(r.con_no, 1)),
                           (() => {
                             const ct = [r.bbbg, r.hop_dong_ban, r.khong_chung_tu ? "Thiếu BBBG/ĐCCN" : null, r.ghi_chu].filter(Boolean).join(" · ") || "—";
@@ -312,7 +393,7 @@
               h("div", { className: "max-h-48 divide-y divide-slate-100 overflow-y-auto" }, det.log.map((l) => h("div", { key: l.id, className: "flex gap-3 px-4 py-1.5 text-[12px]" },
                 h("span", { className: "w-32 shrink-0 text-slate-400" }, new Date(l.luc).toLocaleString("vi-VN")),
                 h("span", { className: "w-20 shrink-0 font-medium" }, ACTION_LABEL[l.hanh_dong] || l.hanh_dong),
-                h("span", { className: "text-slate-600" }, l.nguoi, l.hanh_dong === "tra_lai" && l.noi_dung && l.noi_dung.nhan_xet ? " — " + l.noi_dung.nhan_xet : "")))))))));
+                h("span", { className: "text-slate-600" }, l.nguoi, logDetail(l))))))))));
   }
 
   // ── Xuất Excel danh sách giải trình ───────────────────────────────
@@ -335,7 +416,7 @@
   }
 
   // ── Màn chính ─────────────────────────────────────────────────────
-  function List({ data, f, patchGt, kyMeta }) {
+  function List({ data, f, patchGt, refetch, kyMeta }) {
     const q = R.useQuery();
     const tt = q.get("tt") || "all";
     const [search, setSearch] = useState(q.get("q") || "");
@@ -401,7 +482,7 @@
             }))))),
 
       sel && h(KhachModal, {
-        k: sel, data, kyMeta, onClose: () => setOpen(null), onSaved: patchGt,
+        k: sel, data, kyMeta, onClose: () => setOpen(null), onSaved: patchGt, onReload: refetch,
         canEdit: isMine(sel), canApprove: sel.nv.some((nv) => approveNv.has(nv)),
       }));
   }

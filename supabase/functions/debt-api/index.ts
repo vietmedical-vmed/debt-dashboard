@@ -130,6 +130,18 @@ function psOfUser(dir: PsRow[], u: { username: string; scope?: string | null; ho
   return dir.filter((p) => keys.has(normName(p.ps)) || (!!hoTen && normName(p.ten_ps) === hoTen));
 }
 
+// Sale nhận được hóa đơn chuyển: tên PS trong dm_ps (đang Active trước), kèm BU / team để chọn.
+function dsSale(dir: PsRow[]) {
+  const out = new Map<string, { ten_nv: string; bu: string | null; team: string | null; area: string | null; active: boolean }>();
+  for (const p of dir) {
+    if (!p.ten_ps || !String(p.ten_ps).trim()) continue;
+    const k = normName(p.ten_ps), active = String(p.trang_thai || "").toLowerCase() === "active";
+    const cur = out.get(k);
+    if (!cur || (active && !cur.active)) out.set(k, { ten_nv: String(p.ten_ps).trim(), bu: p.bu, team: p.team, area: p.area, active });
+  }
+  return [...out.values()].sort((a, b) => Number(b.active) - Number(a.active) || String(a.bu ?? "").localeCompare(String(b.bu ?? "")) || a.ten_nv.localeCompare(b.ten_nv, "vi"));
+}
+
 // Tài khoản area_manager không còn dùng — không tham gia phân quyền giải trình.
 const AM_EXCLUDE = new Set(["thnk_manager"]);
 
@@ -259,6 +271,10 @@ function buildTheoNhom(hdRows: any[], keys: string[], input: any, QUA_HAN: strin
   if (!present.some((n) => QUA_HAN.includes(n)) && present.includes("A1")) {
     for (const f of ["ke_hoach", "thang_du_kien"]) if (!out.A1 || !out.A1[f]) missing.push("A1." + f);
   }
+  return { ...mergeTheoNhom(out), missing };
+}
+// Cột tổng hợp từ các phần theo nhóm: ke_hoach gộp, tháng sớm nhất, mọi hóa đơn đã chọn, tổng tiền.
+function mergeTheoNhom(out: Record<string, any>) {
   const secs = NHOM_ORDER.filter((n) => out[n]);
   const months = secs.map((n) => out[n].thang_du_kien).filter(Boolean).sort();
   const allChon = secs.flatMap((n) => out[n].hd_chon || []);
@@ -269,8 +285,33 @@ function buildTheoNhom(hdRows: any[], keys: string[], input: any, QUA_HAN: strin
     thang_du_kien: months[0] ?? null,
     hd_chon: allChon.length ? allChon : null,
     so_tien_du_kien: allChon.length ? sumTien : null,
-    missing,
   };
+}
+
+// Bỏ các hóa đơn đã chuyển sang sale khác khỏi 1 giải trình đã lưu: gỡ tích chọn, trừ tiền dự kiến thu.
+// conNo: khoá HĐ → còn nợ hiện tại; het: nhóm nợ không còn HĐ nào sau khi chuyển → bỏ phần giải trình nhóm đó.
+// Trả các cột cần cập nhật (null nếu không đổi gì).
+function boHdKhoiGt(g: any, moved: Set<string>, conNo: Map<string, number>, het: Set<string>) {
+  const tru = (list: string[]) => list.filter((k) => moved.has(k)).reduce((t, k) => t + (conNo.get(k) ?? 0), 0);
+  if (g.theo_nhom && typeof g.theo_nhom === "object") {
+    let doi = false;
+    const out: Record<string, any> = {};
+    for (const n of NHOM_ORDER) {
+      const sec = g.theo_nhom[n];
+      if (!sec) continue;
+      if (het.has(n)) { doi = true; continue; }
+      const old: string[] = Array.isArray(sec.hd_chon) ? sec.hd_chon : [];
+      const chon = old.filter((k) => !moved.has(k));
+      if (chon.length === old.length) { out[n] = sec; continue; }
+      doi = true;
+      out[n] = { ...sec, hd_chon: chon.length ? chon : null, so_tien: chon.length ? Number(sec.so_tien || 0) - tru(old) : null };
+    }
+    return doi ? mergeTheoNhom(out) : null;
+  }
+  const old: string[] = Array.isArray(g.hd_chon) ? g.hd_chon : [];
+  const chon = old.filter((k) => !moved.has(k));
+  if (chon.length === old.length) return null;
+  return { hd_chon: chon.length ? chon : null, so_tien_du_kien: chon.length ? Number(g.so_tien_du_kien || 0) - tru(old) : null };
 }
 
 // Khoá hóa đơn để lưu danh sách đã tích chọn: số HĐ | ngày HĐ | đến hạn, trùng thì thêm #n theo thứ tự hiện.
@@ -488,7 +529,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const meta = await getKyRow(db, ky);
       if (!meta?.import_id) throw new HttpError("not_found", 404);
       const rows = (await pairRows(db, meta.import_id, ky, ma, nganh,
-        "ten_nv, so_hd, ngay_hd, ngay_den_han, so_ngay_qua_han, nhom_no, nganh_hang, bu, gia_tri_hd, da_thanh_toan, con_no, so_hop_dong, bbbg, hop_dong_ban, khong_chung_tu, ghi_chu, note", true))
+        "ten_nv, ten_nv_goc, so_hd, ngay_hd, ngay_den_han, so_ngay_qua_han, nhom_no, nganh_hang, bu, gia_tri_hd, da_thanh_toan, con_no, so_hop_dong, bbbg, hop_dong_ban, khong_chung_tu, ghi_chu, note", true))
         .filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom);
       const visible = perm.all ? rows : rows.filter((r) => canSee(perm, r));
       const full = visible.length === rows.length;
@@ -500,7 +541,86 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         ? await D().from("giai_trinh_log").select("*").in("giai_trinh_id", ids).order("luc", { ascending: false })
         : { data: [] };
       const histOut = (hist ?? []).map((g) => (full ? g : { ...g, du_no_qua_han: null, ten_nv: null }));
-      return { hoa_don: visible, lich_su: histOut, log: (logs ?? []).map((l) => (full ? l : { ...l, noi_dung: null })) };
+      return {
+        hoa_don: visible, lich_su: histOut, log: (logs ?? []).map((l) => (full ? l : { ...l, noi_dung: null })),
+        // Admin: danh sách sale nhận được hóa đơn chuyển (file kế toán ghi nhầm tên sale).
+        ds_sale: perm.canImport ? dsSale(dir) : undefined,
+      };
+    }
+
+    // Admin chuyển hóa đơn sang sale khác (file kế toán ghi nhầm tên). Payload: ky, ma_kh, nganh_hang, so_hd[], ten_nv, ly_do.
+    // Giải trình đã lưu của sale cũ: gỡ HĐ khỏi tích chọn, trừ số nợ + tiền dự kiến thu → vẫn "đã giải trình".
+    // Đơn vị của sale nhận: không sửa (số nợ tăng → tự hiện "Cần cập nhật" nếu lệch đáng kể, hoặc "Chưa giải trình").
+    // Ghi app_debt.chuyen_hd để nạp lại cùng kỳ vẫn giữ (trigger sql/09).
+    case "chuyen_hd": {
+      if (!perm.canImport) throw new HttpError("forbidden", 403);
+      const ky = needKy(p.ky);
+      const ma = String(p.ma_kh || ""), nganh = String(p.nganh_hang || "");
+      const soHd = Array.isArray(p.so_hd) ? [...new Set(p.so_hd.map((x: unknown) => String(x ?? "")).filter(Boolean))].slice(0, 500) as string[] : [];
+      if (!ma || !nganh || !soHd.length) throw new HttpError("bad_payload");
+      const den = dsSale(dir).find((x) => normName(x.ten_nv) === normName(p.ten_nv))?.ten_nv;
+      if (!den) throw new HttpError("sale_khong_hop_le");
+      const lyDo = str(p.ly_do, 500);
+      const meta = await getKyRow(db, ky);
+      if (!meta?.import_id) throw new HttpError("not_found", 404);
+      if (meta.khoa) throw new HttpError("ky_da_khoa");
+
+      const COLS_C = "id, ten_nv, ten_nv_goc, so_hd, ngay_hd, ngay_den_han, nhom_no, con_no, so_ngay_qua_han, loai_tru";
+      const pair = await fetchAll((a, b) => D().from("cong_no").select(COLS_C)
+        .eq("import_id", meta.import_id).eq("ky", ky).eq("ma_kh", ma).eq("nganh_hang", nganh)
+        .order("so_ngay_qua_han", { ascending: false }).order("id").range(a, b));
+      const want = new Set(soHd);
+      const moving = pair.filter((r) => want.has(String(r.so_hd ?? "")) && normName(r.ten_nv) !== normName(den));
+      if (!moving.length) throw new HttpError("khong_co_hd_chuyen");
+      const movingIds = new Set(moving.map((r) => r.id));
+
+      // Giải trình kỳ này của từng đơn vị mất hóa đơn (khoá HĐ giống save_gt: dòng A1–A4 chưa loại trừ, cùng thứ tự).
+      const { data: gts, error: eg } = await D().from("giai_trinh").select("*").eq("ky", ky).eq("ma_kh", ma).eq("nganh_hang", nganh);
+      if (eg) throw new Error(eg.message);
+      const live = pair.filter((r) => !r.loai_tru);
+      const logs: any[] = [];
+      for (const nhom of new Set(moving.map((r) => nhomOf(cov, r.ten_nv, ky)))) {
+        const g = (gts ?? []).find((x) => x.nhom_gt === nhom);
+        if (!g) continue;
+        const unit = live.filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom);
+        const hdRows = unit.filter((r) => HD_GT.includes(r.nhom_no));
+        const keys = hdKeys(hdRows);
+        const moved = new Set(keys.filter((_, i) => movingIds.has(hdRows[i].id)));
+        const conNo = new Map(keys.map((k, i) => [k, Number(hdRows[i].con_no || 0)]));
+        const truDuNo = unit.filter((r) => movingIds.has(r.id) && nhomGt(ky).includes(r.nhom_no)).reduce((t, r) => t + Number(r.con_no || 0), 0);
+        const coNo = (rs: any[]) => new Set(rs.filter((r) => Number(r.con_no || 0) > 0.5).map((r) => r.nhom_no));
+        const conLai = coNo(hdRows.filter((r) => !movingIds.has(r.id)));
+        const het = new Set([...coNo(hdRows)].filter((n) => !conLai.has(n)));
+        const upd: Record<string, unknown> = { ...(boHdKhoiGt(g, moved, conNo, het) ?? {}) };
+        if (g.du_no_qua_han != null && truDuNo) upd.du_no_qua_han = Number(g.du_no_qua_han) - truDuNo;
+        if (Object.keys(upd).length) {
+          const { error } = await D().from("giai_trinh").update(upd).eq("id", g.id);
+          if (error) throw new Error(error.message);
+        }
+        logs.push({ giai_trinh_id: g.id, hanh_dong: "chuyen_hd", nguoi: s.username,
+          noi_dung: { so_hd: moving.filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom).map((r) => r.so_hd), den_nv: den, bo_tich: [...moved], tru_du_no: truDuNo, ly_do: lyDo } });
+      }
+      // Đơn vị nhận hóa đơn đã có giải trình → ghi lịch sử để người giải trình biết có HĐ mới.
+      const gDen = (gts ?? []).find((x) => x.nhom_gt === nhomOf(cov, den, ky));
+      if (gDen) logs.push({ giai_trinh_id: gDen.id, hanh_dong: "nhan_hd", nguoi: s.username,
+        noi_dung: { so_hd: moving.map((r) => r.so_hd), tu_nv: [...new Set(moving.map((r) => r.ten_nv))], ly_do: lyDo } });
+
+      // Đổi tên sale trên dòng công nợ (giữ tên kế toán) + lưu để nạp lại cùng kỳ vẫn giữ.
+      const { data: cur } = await D().from("chuyen_hd").select("so_hd, tu_nv").eq("ky", ky).eq("ma_kh", ma).eq("nganh_hang", nganh).in("so_hd", moving.map((r) => String(r.so_hd)));
+      const tuCu = new Map((cur ?? []).map((x) => [x.so_hd, x.tu_nv]));
+      for (const r of moving) {
+        const goc = r.ten_nv_goc ?? r.ten_nv;
+        const { error } = await D().from("cong_no").update({ ten_nv: den, ten_nv_goc: normName(goc) === normName(den) ? null : goc }).eq("id", r.id);
+        if (error) throw new Error(error.message);
+        const tu = tuCu.get(r.so_hd) ?? r.ten_nv;
+        const { error: e2 } = normName(tu) === normName(den)
+          ? await D().from("chuyen_hd").delete().eq("ky", ky).eq("ma_kh", ma).eq("nganh_hang", nganh).eq("so_hd", r.so_hd)
+          : await D().from("chuyen_hd").upsert({ ky, ma_kh: ma, nganh_hang: nganh, so_hd: r.so_hd, tu_nv: tu, den_nv: den, ly_do: lyDo, nguoi: s.username, luc: new Date().toISOString() },
+              { onConflict: "ky,ma_kh,nganh_hang,so_hd" });
+        if (e2) throw new Error(e2.message);
+      }
+      if (logs.length) await D().from("giai_trinh_log").insert(logs);
+      return { chuyen: moving.length, den_nv: den, nhom_gt: nhomOf(cov, den, ky) };
     }
 
     // Area manager (hoặc admin) lưu nháp / gửi duyệt.

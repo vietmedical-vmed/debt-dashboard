@@ -154,6 +154,9 @@
   const canEditNhom = (p, me, nhom, mine) => p.role === "admin" || p.role === "manager" || !!mine
     || (nhom.startsWith("am:") && p.role === "area_manager" && nhom.slice(3) === me)
     || (nhom.startsWith("nv:") && (p.selfNv.has(nhom.slice(3)) || p.amNv.has(nhom.slice(3))));
+  // Sale nhận được hóa đơn chuyển (giống dsSale() trong debt-api).
+  const dsSale = () => [...new Map(dir().filter((d) => d.ten_ps).map((d) => [norm(d.ten_ps), { ten_nv: d.ten_ps, bu: d.bu, team: d.team, area: d.area, active: true }])).values()]
+    .sort((a, b) => String(a.bu || "").localeCompare(String(b.bu || "")) || a.ten_nv.localeCompare(b.ten_nv, "vi"));
   const canEdit = (p, nv) => p.role === "admin" || p.role === "manager" || p.amNv.has(norm(nv)) || p.selfNv.has(norm(nv));
   const canApprove = (p, nv) => p.approveAll || p.approveNv.has(norm(nv));
 
@@ -241,7 +244,64 @@
         const hist = S.giai_trinh.filter((g) => g.ma_kh === p.ma_kh && g.nganh_hang === p.nganh_hang && g.nhom_gt === p.nhom_gt).sort((a, b) => b.ky.localeCompare(a.ky))
           .map((g) => (full ? g : { ...g, du_no_qua_han: null, ten_nv: null }));
         const ids = hist.map((h) => h.id);
-        return { ok: true, hoa_don: hd, lich_su: hist, log: S.log.filter((l) => ids.includes(l.giai_trinh_id)).sort((a, b) => b.luc.localeCompare(a.luc)).map((l) => (full ? l : { ...l, noi_dung: null })) };
+        return { ok: true, hoa_don: hd, lich_su: hist, log: S.log.filter((l) => ids.includes(l.giai_trinh_id)).sort((a, b) => b.luc.localeCompare(a.luc)).map((l) => (full ? l : { ...l, noi_dung: null })),
+          ds_sale: P.canImport ? dsSale() : undefined };
+      }
+      // Admin chuyển hóa đơn sang sale khác (giống debt-api chuyen_hd, sql/09).
+      case "chuyen_hd": {
+        if (!P.canImport) err("forbidden");
+        const meta = kyRow(p.ky); if (!meta) err("not_found"); if (meta.khoa) err("ky_da_khoa");
+        const den = (dsSale().find((x) => norm(x.ten_nv) === norm(p.ten_nv)) || {}).ten_nv;
+        if (!den) err("sale_khong_hop_le");
+        const want = new Set((p.so_hd || []).map(String));
+        const pair = (S.cong_no[meta.import_id] || []).filter((r) => r.ky === p.ky && r.ma_kh === p.ma_kh && r.nganh_hang === p.nganh_hang);
+        const moving = pair.filter((r) => want.has(String(r.so_hd ?? "")) && norm(r.ten_nv) !== norm(den));
+        if (!moving.length) err("khong_co_hd_chuyen");
+        const mv = new Set(moving);
+        for (const nhom of new Set(moving.map((r) => nhomOf(r.ten_nv, p.ky)))) {
+          const g = S.giai_trinh.find((x) => x.ky === p.ky && x.ma_kh === p.ma_kh && x.nganh_hang === p.nganh_hang && x.nhom_gt === nhom);
+          if (!g) continue;
+          const unit = pair.filter((r) => !r.loai_tru && nhomOf(r.ten_nv, p.ky) === nhom);
+          const hdRows = unit.filter((r) => HD_GT.includes(r.nhom_no)).sort((a, b) => b.so_ngay_qua_han - a.so_ngay_qua_han);
+          const keys = hdKeys(hdRows);
+          const moved = new Set(keys.filter((_, i) => mv.has(hdRows[i])));
+          const conNo = new Map(keys.map((k, i) => [k, hdRows[i].con_no]));
+          const tru = (list) => list.filter((k) => moved.has(k)).reduce((t, k) => t + (conNo.get(k) || 0), 0);
+          const coNo = (rs) => new Set(rs.filter((r) => r.con_no > 0.5).map((r) => r.nhom_no));
+          const conLai = coNo(hdRows.filter((r) => !mv.has(r)));
+          const het = new Set([...coNo(hdRows)].filter((n) => !conLai.has(n)));
+          if (g.theo_nhom) {
+            const out = {};
+            for (const n of NHOM_ORDER) {
+              const sec = g.theo_nhom[n]; if (!sec || het.has(n)) continue;
+              const old = sec.hd_chon || [], chon = old.filter((k) => !moved.has(k));
+              out[n] = chon.length === old.length ? sec : { ...sec, hd_chon: chon.length ? chon : null, so_tien: chon.length ? (sec.so_tien || 0) - tru(old) : null };
+            }
+            // Gộp lại các cột tổng hợp như buildTheoNhom (tháng sớm nhất không đổi).
+            const secs = NHOM_ORDER.filter((n) => out[n]);
+            const allChon = secs.flatMap((n) => out[n].hd_chon || []);
+            Object.assign(g, {
+              theo_nhom: secs.length ? out : null,
+              ke_hoach: secs.filter((n) => out[n].ke_hoach).map((n) => n + " (" + (out[n].thang_du_kien || "—") + (out[n].so_tien != null ? " · " + trText(out[n].so_tien) : "") + "): " + out[n].ke_hoach).join("\n") || null,
+              hd_chon: allChon.length ? allChon : null,
+              so_tien_du_kien: allChon.length ? secs.reduce((t, n) => t + (out[n].so_tien || 0), 0) : null,
+            });
+          } else if (g.hd_chon) {
+            const old = g.hd_chon, chon = old.filter((k) => !moved.has(k));
+            g.so_tien_du_kien = chon.length ? (g.so_tien_du_kien || 0) - tru(old) : null;
+            g.hd_chon = chon.length ? chon : null;
+          }
+          const truDuNo = unit.filter((r) => mv.has(r) && nhomGt(p.ky).includes(r.nhom_no)).reduce((t, r) => t + r.con_no, 0);
+          if (g.du_no_qua_han != null) g.du_no_qua_han -= truDuNo;
+          S.log.push({ id: S.seq++, giai_trinh_id: g.id, hanh_dong: "chuyen_hd", nguoi: u.username, luc: now(),
+            noi_dung: { so_hd: moving.filter((r) => nhomOf(r.ten_nv, p.ky) === nhom).map((r) => r.so_hd), den_nv: den, bo_tich: [...moved], tru_du_no: truDuNo, ly_do: p.ly_do || null } });
+        }
+        const gDen = S.giai_trinh.find((x) => x.ky === p.ky && x.ma_kh === p.ma_kh && x.nganh_hang === p.nganh_hang && x.nhom_gt === nhomOf(den, p.ky));
+        if (gDen) S.log.push({ id: S.seq++, giai_trinh_id: gDen.id, hanh_dong: "nhan_hd", nguoi: u.username, luc: now(),
+          noi_dung: { so_hd: moving.map((r) => r.so_hd), tu_nv: [...new Set(moving.map((r) => r.ten_nv))], ly_do: p.ly_do || null } });
+        for (const r of moving) { const goc = r.ten_nv_goc || r.ten_nv; r.ten_nv_goc = norm(goc) === norm(den) ? null : goc; r.ten_nv = den; }
+        await save(S);
+        return { ok: true, chuyen: moving.length, den_nv: den, nhom_gt: nhomOf(den, p.ky) };
       }
       case "save_gt": {
         const meta = kyRow(p.ky); if (!meta) err("not_found"); if (meta.khoa) err("ky_da_khoa");
