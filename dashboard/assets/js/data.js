@@ -227,10 +227,31 @@
   const NHOM_GT_ORDER = ["A4", "A3", "A2", "A1"];
   const isLegacyGt = (gt) => !!gt && !gt.theo_nhom;
   const secOf = (gt, n) => (gt && gt.theo_nhom ? gt.theo_nhom[n] || null : null);
-  // Các dòng hiển thị: [{ n, ke_hoach, thang_du_kien, so_tien }] — bản chung: 1 dòng n = null.
+  // Giải trình kèm hóa đơn chuyển từ sale khác (2026-12-15): sec.kem = [{ tu_nv, ke_hoach, thang_du_kien, hd, hd_chon, so_tien }],
+  // mỗi phần kèm có tháng dự kiến thu và tiền riêng (debt-api chuyen_hd).
+  const kemOf = (sec) => (sec && Array.isArray(sec.kem) ? sec.kem : []);
+  const hasMain = (sec) => !!(sec && (sec.ke_hoach || sec.thang_du_kien || sec.so_tien != null));
+  // Các dòng hiển thị: [{ n, ke_hoach, thang_du_kien, so_tien, tu_nv }] — phần kèm là dòng riêng (tu_nv = người giải trình cũ);
+  // bản chung: 1 dòng n = null.
   const gtLines = (gt) => !gt ? []
-    : gt.theo_nhom ? NHOM_GT_ORDER.filter((n) => gt.theo_nhom[n]).map((n) => ({ n, ...gt.theo_nhom[n] }))
+    : gt.theo_nhom ? NHOM_GT_ORDER.filter((n) => gt.theo_nhom[n]).flatMap((n) => {
+        const sec = gt.theo_nhom[n];
+        return [...(hasMain(sec) || !kemOf(sec).length ? [{ n, ...sec, tu_nv: null }] : []), ...kemOf(sec).map((e) => ({ n, ...e }))];
+      })
     : [{ n: null, ke_hoach: gt.ke_hoach, thang_du_kien: gt.thang_du_kien, so_tien: gt.so_tien_du_kien }];
+  // 1 phần nhóm nợ gộp cả phần kèm (cho bảng tổng hợp: 1 ô nội dung, 1 ô tháng, tổng tiền).
+  const secView = (sec) => {
+    const kem = kemOf(sec);
+    if (!sec || !kem.length) return sec;
+    const parts = [...(hasMain(sec) ? [{ ...sec, tu_nv: null }] : []), ...kem];
+    const tien = parts.filter((x) => x.so_tien != null);
+    return {
+      ...sec,
+      ke_hoach: parts.filter((x) => x.ke_hoach).map((x) => (x.tu_nv ? "[Từ " + x.tu_nv + "] " : "") + x.ke_hoach).join("\n") || null,
+      thang_du_kien: parts.filter((x) => x.thang_du_kien).map((x) => x.thang_du_kien + (x.tu_nv ? " (" + x.tu_nv + ")" : "")).join("; ") || null,
+      so_tien: tien.length ? tien.reduce((t, x) => t + Number(x.so_tien), 0) : null,
+    };
+  };
 
   const StatusBadge = ({ st }) => {
     const t = TRANG_THAI[st] || TRANG_THAI.chua;
@@ -239,6 +260,6 @@
 
   window.DEBT_DATA = {
     NHOM, NHOM_LABEL, NHOM_TREN_AT, nhomGt, a1BatBuoc, gtLabel, TRANG_THAI, PHE_DUYET, STATUS_LIST, DONE, STATUS_BG, stOf, canCapNhat, useKyList, useKyData, loadKy, mienMap, useFilters, hasFilter, KyScreen, applyFilter, sum, groupSum,
-    buildKhach, hanInfo, StatusBadge, invalidate, NHOM_GT_ORDER, isLegacyGt, secOf, gtLines,
+    buildKhach, hanInfo, StatusBadge, invalidate, NHOM_GT_ORDER, isLegacyGt, secOf, gtLines, kemOf, secView,
   };
 })();

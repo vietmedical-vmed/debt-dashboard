@@ -84,29 +84,146 @@
   const NHOM_ORDER = ["A4", "A3", "A2", "A1"];
   const thangOk = (v) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") ? v : null);
   const trText = (v) => String(Math.round(v / 1e5) / 10).replace(".", ",") + " tr";
-  function buildTheoNhom(hdRows, keys, input, NHOM) {
-    const present = NHOM_ORDER.filter((n) => hdRows.some((r) => r.nhom_no === n && r.con_no > 0.5));
-    const out = {}, missing = [];
+  // Giải trình kèm HĐ chuyển sang + gộp theo nhóm: bản JS của các hàm cùng tên trong debt-api (esbuild bỏ kiểu).
+  const str = (v) => (v == null || v === "" ? null : String(v));
+  const kemOf = (sec) => sec && Array.isArray(sec.kem) ? sec.kem : [];
+  function locKem(kem, n, hdRows, keys) {
+    const conNo = new Map();
+    hdRows.forEach((r, i) => {
+      if (r.nhom_no === n) conNo.set(keys[i], Number(r.con_no || 0));
+    });
+    return kem.map((e) => {
+      const hd = (Array.isArray(e.hd) ? e.hd : []).filter((k) => conNo.has(k));
+      const chon = (Array.isArray(e.hd_chon) ? e.hd_chon : []).filter((k) => conNo.has(k));
+      return { ...e, hd, hd_chon: chon.length ? chon : null, so_tien: chon.length ? chon.reduce((t, k) => t + (conNo.get(k) ?? 0), 0) : null };
+    }).filter((e) => e.hd.length);
+  }
+  function buildTheoNhom(hdRows, keys, input, QUA_HAN, curTn = null) {
+    const present = NHOM_ORDER.filter((n) => hdRows.some((r) => r.nhom_no === n && Number(r.con_no || 0) > 0.5));
+    const out = {};
+    const missing = [];
+    const phuKin = (n, kem) => {
+      const ks = new Set(kem.flatMap((e) => e.hd));
+      return kem.length > 0 && hdRows.every((r, i) => r.nhom_no !== n || Number(r.con_no || 0) <= 0.5 || ks.has(keys[i]));
+    };
     for (const n of present) {
-      const src = (input && input[n]) || {};
-      const want = new Set(Array.isArray(src.hd_chon) ? src.hd_chon.map(String) : []);
-      const chon = []; let tien = 0;
-      hdRows.forEach((r, i) => { if (r.nhom_no === n && want.has(keys[i])) { chon.push(keys[i]); tien += r.con_no; } });
-      const sec = { ke_hoach: src.ke_hoach ? String(src.ke_hoach) : null, thang_du_kien: thangOk(src.thang_du_kien), hd_chon: chon.length ? chon : null, so_tien: chon.length ? tien : null };
-      if (sec.ke_hoach || sec.thang_du_kien || sec.hd_chon) out[n] = sec;
-      if (NHOM.includes(n)) for (const f of ["ke_hoach", "thang_du_kien"]) if (!sec[f]) missing.push(n + "." + f);
+      const src = input && typeof input === "object" ? input[n] || {} : {};
+      const kem = locKem(kemOf(curTn?.[n]), n, hdRows, keys);
+      const kemHd = new Set(kem.flatMap((e) => e.hd));
+      const want = new Set(Array.isArray(src.hd_chon) ? src.hd_chon.slice(0, 2e3).map((x) => String(x).slice(0, 300)) : []);
+      const chon = [];
+      let tien = 0;
+      hdRows.forEach((r, i) => {
+        if (r.nhom_no === n && want.has(keys[i]) && !kemHd.has(keys[i])) {
+          chon.push(keys[i]);
+          tien += Number(r.con_no || 0);
+        }
+      });
+      const sec = { ke_hoach: str(src.ke_hoach), thang_du_kien: thangOk(src.thang_du_kien), hd_chon: chon.length ? chon : null, so_tien: chon.length ? tien : null };
+      if (kem.length) sec.kem = kem;
+      if (sec.ke_hoach || sec.thang_du_kien || sec.hd_chon || kem.length) out[n] = sec;
+      if (QUA_HAN.includes(n) && !phuKin(n, kem)) {
+        for (const f of ["ke_hoach", "thang_du_kien"]) if (!sec[f]) missing.push(n + "." + f);
+      }
     }
-    if (!present.some((n) => NHOM.includes(n)) && present.includes("A1")) for (const f of ["ke_hoach", "thang_du_kien"]) if (!out.A1 || !out.A1[f]) missing.push("A1." + f);
+    if (!present.some((n) => QUA_HAN.includes(n)) && present.includes("A1") && !phuKin("A1", kemOf(out.A1))) {
+      for (const f of ["ke_hoach", "thang_du_kien"]) if (!out.A1 || !out.A1[f]) missing.push("A1." + f);
+    }
+    return { ...mergeTheoNhom(out), missing };
+  }
+  function mergeTheoNhom(out) {
     const secs = NHOM_ORDER.filter((n) => out[n]);
-    const allChon = secs.flatMap((n) => out[n].hd_chon || []);
+    const parts = secs.flatMap((n) => [{ n, ...out[n], tu_nv: null }, ...kemOf(out[n]).map((e) => ({ n, ...e }))]);
+    const months = parts.map((x) => x.thang_du_kien).filter(Boolean).sort();
+    const allChon = parts.flatMap((x) => x.hd_chon || []);
+    const sumTien = parts.reduce((t, x) => t + (x.so_tien || 0), 0);
     return {
       theo_nhom: secs.length ? out : null,
-      ke_hoach: secs.filter((n) => out[n].ke_hoach).map((n) => n + " (" + (out[n].thang_du_kien || "—") + (out[n].so_tien != null ? " · " + trText(out[n].so_tien) : "") + "): " + out[n].ke_hoach).join("\n") || null,
-      thang_du_kien: secs.map((n) => out[n].thang_du_kien).filter(Boolean).sort()[0] || null,
+      ke_hoach: parts.filter((x) => x.ke_hoach).map((x) => x.n + " (" + (x.thang_du_kien || "—") + (x.so_tien != null ? " · " + trText(x.so_tien) : "") + (x.tu_nv ? " · từ " + x.tu_nv : "") + "): " + x.ke_hoach).join("\n") || null,
+      thang_du_kien: months[0] ?? null,
       hd_chon: allChon.length ? allChon : null,
-      so_tien_du_kien: allChon.length ? secs.reduce((t, n) => t + (out[n].so_tien || 0), 0) : null,
-      missing,
+      so_tien_du_kien: allChon.length ? sumTien : null
     };
+  }
+  function boHdKhoiGt(g, moved, conNo, het, nhomOfKey, tuNv) {
+    const tru = (list) => list.filter((k) => moved.has(k)).reduce((t, k) => t + (conNo.get(k) ?? 0), 0);
+    const mang = {};
+    const add = (n, e) => {
+      if (e.hd.length) (mang[n] = mang[n] || []).push(e);
+    };
+    if (g.theo_nhom && typeof g.theo_nhom === "object") {
+      let doi = false;
+      const out = {};
+      for (const n of NHOM_ORDER) {
+        const sec = g.theo_nhom[n];
+        if (!sec) continue;
+        const mv = [...moved].filter((k) => nhomOfKey.get(k) === n);
+        const old2 = Array.isArray(sec.hd_chon) ? sec.hd_chon : [];
+        const kemOld = kemOf(sec);
+        const kemHd = new Set(kemOld.flatMap((e) => e.hd || []));
+        const mvChinh = mv.filter((k) => !kemHd.has(k));
+        if (mvChinh.length && (sec.ke_hoach || sec.thang_du_kien)) {
+          const chonMv = old2.filter((k) => moved.has(k));
+          add(n, {
+            tu_nv: tuNv,
+            ke_hoach: sec.ke_hoach ?? null,
+            thang_du_kien: sec.thang_du_kien ?? null,
+            hd: mvChinh,
+            hd_chon: chonMv.length ? chonMv : null,
+            so_tien: chonMv.length ? tru(old2) : null
+          });
+        }
+        const kem = [];
+        for (const e of kemOld) {
+          const hd = Array.isArray(e.hd) ? e.hd : [], ch = Array.isArray(e.hd_chon) ? e.hd_chon : [];
+          if (!hd.some((k) => moved.has(k))) {
+            kem.push(e);
+            continue;
+          }
+          doi = true;
+          const chMv = ch.filter((k) => moved.has(k));
+          add(n, { ...e, hd: hd.filter((k) => moved.has(k)), hd_chon: chMv.length ? chMv : null, so_tien: chMv.length ? tru(ch) : null });
+          const hdCon = hd.filter((k) => !moved.has(k)), chCon = ch.filter((k) => !moved.has(k));
+          if (hdCon.length) kem.push({ ...e, hd: hdCon, hd_chon: chCon.length ? chCon : null, so_tien: chCon.length ? Number(e.so_tien || 0) - tru(ch) : null });
+        }
+        if (het.has(n)) {
+          doi = true;
+          continue;
+        }
+        const chon2 = old2.filter((k) => !moved.has(k));
+        if (chon2.length !== old2.length) doi = true;
+        const ns = chon2.length === old2.length ? { ...sec } : { ...sec, hd_chon: chon2.length ? chon2 : null, so_tien: chon2.length ? Number(sec.so_tien || 0) - tru(old2) : null };
+        if (kem.length) ns.kem = kem;
+        else delete ns.kem;
+        out[n] = ns;
+      }
+      return { upd: doi ? mergeTheoNhom(out) : null, mang };
+    }
+    const old = Array.isArray(g.hd_chon) ? g.hd_chon : [];
+    const chon = old.filter((k) => !moved.has(k));
+    if (chon.length === old.length) return { upd: null, mang };
+    return { upd: { hd_chon: chon.length ? chon : null, so_tien_du_kien: chon.length ? Number(g.so_tien_du_kien || 0) - tru(old) : null }, mang };
+  }
+  function themKem(tn, mang) {
+    const out = { ...tn && typeof tn === "object" ? tn : {} };
+    for (const [n, list] of Object.entries(mang)) {
+      const sec = out[n] ? { ...out[n] } : { ke_hoach: null, thang_du_kien: null, hd_chon: null, so_tien: null };
+      const kem = kemOf(sec).map((e) => ({ ...e }));
+      for (const e of list) {
+        const same = kem.find((x) => x.tu_nv === e.tu_nv && x.ke_hoach === e.ke_hoach && x.thang_du_kien === e.thang_du_kien);
+        if (!same) {
+          kem.push({ ...e });
+          continue;
+        }
+        same.hd = [...new Set([...same.hd || [], ...e.hd])];
+        const ch = [...new Set([...same.hd_chon || [], ...e.hd_chon || []])];
+        same.so_tien = ch.length ? Number(same.so_tien || 0) + Number(e.so_tien || 0) : null;
+        same.hd_chon = ch.length ? ch : null;
+      }
+      sec.kem = kem;
+      out[n] = sec;
+    }
+    return mergeTheoNhom(out);
   }
   const hdKeys = (rows) => { const seen = new Map(); return rows.map((r) => { const b = [r.so_hd ?? "", r.ngay_hd ?? "", r.ngay_den_han ?? ""].join("|"); const n = (seen.get(b) || 0) + 1; seen.set(b, n); return n > 1 ? b + "#" + n : b; }); };
 
@@ -221,7 +338,7 @@
             const NHOM = nhomGt(p.ky);
             const qh = rows.filter((r) => r.ky === p.ky && NHOM.includes(r.nhom_no)).reduce((t, r) => t + r.con_no, 0);
             const qhN = new Set(rows.filter((r) => r.ky === p.ky && NHOM.includes(r.nhom_no) && r.con_no > 0.5).map((r) => r.nhom_no));
-            const thieu = !!g.theo_nhom && [...qhN].some((n) => !(g.theo_nhom[n] && g.theo_nhom[n].ke_hoach));
+            const thieu = !!g.theo_nhom && [...qhN].some((n) => !(g.theo_nhom[n] && (g.theo_nhom[n].ke_hoach || kemOf(g.theo_nhom[n]).some((e) => e.ke_hoach))));
             const cap = g.ky === p.ky && (thieu || (g.du_no_qua_han != null && Math.abs(qh - g.du_no_qua_han) > Math.max(10e6, 0.1 * Math.abs(g.du_no_qua_han))));
             return full ? { ...g, _can_cap_nhat: cap } : { ...g, du_no_qua_han: null, ten_nv: null, _can_cap_nhat: cap };
           }),
@@ -258,47 +375,48 @@
         const moving = pair.filter((r) => want.has(String(r.so_hd ?? "")) && norm(r.ten_nv) !== norm(den));
         if (!moving.length) err("khong_co_hd_chuyen");
         const mv = new Set(moving);
+        const live = pair.filter((r) => !r.loai_tru);
+        const mangAll = {};
         for (const nhom of new Set(moving.map((r) => nhomOf(r.ten_nv, p.ky)))) {
           const g = S.giai_trinh.find((x) => x.ky === p.ky && x.ma_kh === p.ma_kh && x.nganh_hang === p.nganh_hang && x.nhom_gt === nhom);
           if (!g) continue;
-          const unit = pair.filter((r) => !r.loai_tru && nhomOf(r.ten_nv, p.ky) === nhom);
+          const unit = live.filter((r) => nhomOf(r.ten_nv, p.ky) === nhom);
           const hdRows = unit.filter((r) => HD_GT.includes(r.nhom_no)).sort((a, b) => b.so_ngay_qua_han - a.so_ngay_qua_han);
           const keys = hdKeys(hdRows);
           const moved = new Set(keys.filter((_, i) => mv.has(hdRows[i])));
           const conNo = new Map(keys.map((k, i) => [k, hdRows[i].con_no]));
-          const tru = (list) => list.filter((k) => moved.has(k)).reduce((t, k) => t + (conNo.get(k) || 0), 0);
           const coNo = (rs) => new Set(rs.filter((r) => r.con_no > 0.5).map((r) => r.nhom_no));
           const conLai = coNo(hdRows.filter((r) => !mv.has(r)));
           const het = new Set([...coNo(hdRows)].filter((n) => !conLai.has(n)));
-          if (g.theo_nhom) {
-            const out = {};
-            for (const n of NHOM_ORDER) {
-              const sec = g.theo_nhom[n]; if (!sec || het.has(n)) continue;
-              const old = sec.hd_chon || [], chon = old.filter((k) => !moved.has(k));
-              out[n] = chon.length === old.length ? sec : { ...sec, hd_chon: chon.length ? chon : null, so_tien: chon.length ? (sec.so_tien || 0) - tru(old) : null };
-            }
-            // Gộp lại các cột tổng hợp như buildTheoNhom (tháng sớm nhất không đổi).
-            const secs = NHOM_ORDER.filter((n) => out[n]);
-            const allChon = secs.flatMap((n) => out[n].hd_chon || []);
-            Object.assign(g, {
-              theo_nhom: secs.length ? out : null,
-              ke_hoach: secs.filter((n) => out[n].ke_hoach).map((n) => n + " (" + (out[n].thang_du_kien || "—") + (out[n].so_tien != null ? " · " + trText(out[n].so_tien) : "") + "): " + out[n].ke_hoach).join("\n") || null,
-              hd_chon: allChon.length ? allChon : null,
-              so_tien_du_kien: allChon.length ? secs.reduce((t, n) => t + (out[n].so_tien || 0), 0) : null,
-            });
-          } else if (g.hd_chon) {
-            const old = g.hd_chon, chon = old.filter((k) => !moved.has(k));
-            g.so_tien_du_kien = chon.length ? (g.so_tien_du_kien || 0) - tru(old) : null;
-            g.hd_chon = chon.length ? chon : null;
-          }
+          const tuNv = [...new Set(moving.filter((r) => nhomOf(r.ten_nv, p.ky) === nhom).map((r) => r.ten_nv))].join(", ");
+          const bo = boHdKhoiGt(g, moved, conNo, het, new Map(keys.map((k, i) => [k, hdRows[i].nhom_no])), tuNv);
+          for (const [n, list] of Object.entries(bo.mang)) (mangAll[n] = mangAll[n] || []).push(...list);
+          if (bo.upd) Object.assign(g, bo.upd);
           const truDuNo = unit.filter((r) => mv.has(r) && nhomGt(p.ky).includes(r.nhom_no)).reduce((t, r) => t + r.con_no, 0);
           if (g.du_no_qua_han != null) g.du_no_qua_han -= truDuNo;
           S.log.push({ id: S.seq++, giai_trinh_id: g.id, hanh_dong: "chuyen_hd", nguoi: u.username, luc: now(),
             noi_dung: { so_hd: moving.filter((r) => nhomOf(r.ten_nv, p.ky) === nhom).map((r) => r.so_hd), den_nv: den, bo_tich: [...moved], tru_du_no: truDuNo, ly_do: p.ly_do || null } });
         }
-        const gDen = S.giai_trinh.find((x) => x.ky === p.ky && x.ma_kh === p.ma_kh && x.nganh_hang === p.nganh_hang && x.nhom_gt === nhomOf(den, p.ky));
+        // Đơn vị nhận: giải trình đi theo HĐ (phần kèm), giống debt-api.
+        const nhomDen = nhomOf(den, p.ky);
+        let gDen = S.giai_trinh.find((x) => x.ky === p.ky && x.ma_kh === p.ma_kh && x.nganh_hang === p.nganh_hang && x.nhom_gt === nhomDen);
+        const coMang = Object.keys(mangAll).length > 0;
+        if (coMang) {
+          const kemHd = new Set(Object.values(mangAll).flat().flatMap((e) => e.hd));
+          const unitDen = live.filter((r) => mv.has(r) || nhomOf(r.ten_nv, p.ky) === nhomDen);
+          const hdDen = unitDen.filter((r) => HD_GT.includes(r.nhom_no)).sort((a, b) => b.so_ngay_qua_han - a.so_ngay_qua_han);
+          const keysDen = hdKeys(hdDen);
+          const congKem = hdDen.filter((r, i) => kemHd.has(keysDen[i]) && nhomGt(p.ky).includes(r.nhom_no)).reduce((t, r) => t + r.con_no, 0);
+          const merged = themKem(gDen ? gDen.theo_nhom : null, mangAll);
+          if (gDen) { Object.assign(gDen, merged); if (gDen.du_no_qua_han != null) gDen.du_no_qua_han += congKem; }
+          else {
+            const phuHet = hdDen.every((r, i) => !nhomGt(p.ky).includes(r.nhom_no) || r.con_no <= 0.5 || kemHd.has(keysDen[i]));
+            S.giai_trinh.push(gDen = { id: S.seq++, ky: p.ky, ma_kh: p.ma_kh, nganh_hang: p.nganh_hang, nhom_gt: nhomDen, ten_nv: den, ten_kh: (pair[0] || {}).ten_kh || null,
+              du_no_qua_han: congKem, ...merged, trang_thai: phuHet ? "cho_duyet" : "nhap", nguoi_cap_nhat: u.username, cap_nhat_luc: now(), nhan_xet: null, nguoi_duyet: null, duyet_luc: null });
+          }
+        }
         if (gDen) S.log.push({ id: S.seq++, giai_trinh_id: gDen.id, hanh_dong: "nhan_hd", nguoi: u.username, luc: now(),
-          noi_dung: { so_hd: moving.map((r) => r.so_hd), tu_nv: [...new Set(moving.map((r) => r.ten_nv))], ly_do: p.ly_do || null } });
+          noi_dung: { so_hd: moving.map((r) => r.so_hd), tu_nv: [...new Set(moving.map((r) => r.ten_nv))], kem: coMang ? mangAll : null, ly_do: p.ly_do || null } });
         for (const r of moving) { const goc = r.ten_nv_goc || r.ten_nv; r.ten_nv_goc = norm(goc) === norm(den) ? null : goc; r.ten_nv = den; }
         await save(S);
         return { ok: true, chuyen: moving.length, den_nv: den, nhom_gt: nhomOf(den, p.ky) };
@@ -318,7 +436,7 @@
         const hdRows = rowsAll.filter((r) => HD_GT.includes(r.nhom_no)).sort((a, b) => b.so_ngay_qua_han - a.so_ngay_qua_han);
         const keys = hdKeys(hdRows), want = new Set(Array.isArray(f.hd_chon) ? f.hd_chon.map(String) : []);
         const chon = keys.filter((k) => want.has(k));
-        const tn = f.theo_nhom && typeof f.theo_nhom === "object" ? buildTheoNhom(hdRows, keys, f.theo_nhom, NHOM) : null;
+        const tn = f.theo_nhom && typeof f.theo_nhom === "object" ? buildTheoNhom(hdRows, keys, f.theo_nhom, NHOM, cur ? cur.theo_nhom : null) : null;
         const rec = {
           ky: p.ky, ma_kh: p.ma_kh, nganh_hang: p.nganh_hang, nhom_gt: p.nhom_gt, ten_nv: nvs.join(", "), ten_kh: f.ten_kh || (rowsAll[0] && rowsAll[0].ten_kh) || null,
           du_no_qua_han: qh.reduce((t, r) => t + r.con_no, 0),

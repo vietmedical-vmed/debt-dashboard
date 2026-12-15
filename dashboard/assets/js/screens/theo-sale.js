@@ -143,7 +143,7 @@
     const secFor = (k, n) => {
       if (!hasGt(k)) return null;
       if (D.isLegacyGt(k.gt)) return G.includes(n) ? { ke_hoach: k.gt.ke_hoach, thang_du_kien: k.gt.thang_du_kien, so_tien: k.gt.so_tien_du_kien } : null;
-      const sec = D.secOf(k.gt, n);
+      const sec = D.secView(D.secOf(k.gt, n));
       return sec && sec.ke_hoach ? sec : null;
     };
     // Trạng thái / nội dung của dòng KH × người giải trình trong nhóm nợ n: chỉ xét phần giải trình của đúng nhóm đó.

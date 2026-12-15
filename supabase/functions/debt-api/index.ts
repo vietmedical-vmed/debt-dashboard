@@ -253,35 +253,59 @@ const trText = (v: number) => String(Math.round(v / 1e5) / 10).replace(".", ",")
 // không bắt buộc, trừ khi đơn vị chỉ có A1.
 // Trả thêm các cột tổng hợp (ke_hoach gộp, tháng sớm nhất, tổng tiền, mọi hóa đơn) cho màn / báo cáo cũ.
 const NHOM_ORDER = ["A4", "A3", "A2", "A1"];
-function buildTheoNhom(hdRows: any[], keys: string[], input: any, QUA_HAN: string[]) {
+// Giải trình kèm hóa đơn chuyển sang (2026-12-15): sec.kem = [{ tu_nv, ke_hoach, thang_du_kien, hd, hd_chon, so_tien }].
+// Hóa đơn chuyển từ sale khác mang theo giải trình + tháng dự kiến thu của sale cũ (hd = mọi HĐ được giải trình,
+// hd_chon = HĐ tính tiền thu). Người giải trình mới không sửa phần này; HĐ trong kem không tích được ở phần chính.
+const kemOf = (sec: any): any[] => (sec && Array.isArray(sec.kem) ? sec.kem : []);
+// Giữ phần kèm còn hợp lệ: chỉ HĐ còn trong nhóm n của đơn vị, tính lại tiền theo còn nợ hiện tại.
+function locKem(kem: any[], n: string, hdRows: any[], keys: string[]) {
+  const conNo = new Map<string, number>();
+  hdRows.forEach((r, i) => { if (r.nhom_no === n) conNo.set(keys[i], Number(r.con_no || 0)); });
+  return kem.map((e) => {
+    const hd = (Array.isArray(e.hd) ? e.hd : []).filter((k: string) => conNo.has(k));
+    const chon = (Array.isArray(e.hd_chon) ? e.hd_chon : []).filter((k: string) => conNo.has(k));
+    return { ...e, hd, hd_chon: chon.length ? chon : null, so_tien: chon.length ? chon.reduce((t: number, k: string) => t + (conNo.get(k) ?? 0), 0) : null };
+  }).filter((e) => e.hd.length);
+}
+function buildTheoNhom(hdRows: any[], keys: string[], input: any, QUA_HAN: string[], curTn: any = null) {
   const present = NHOM_ORDER.filter((n) => hdRows.some((r) => r.nhom_no === n && Number(r.con_no || 0) > 0.5));
   const out: Record<string, any> = {};
   const missing: string[] = [];
+  // Nhóm mà mọi HĐ còn nợ đều đã có giải trình kèm → phần chính không bắt buộc.
+  const phuKin = (n: string, kem: any[]) => {
+    const ks = new Set(kem.flatMap((e) => e.hd));
+    return kem.length > 0 && hdRows.every((r, i) => r.nhom_no !== n || Number(r.con_no || 0) <= 0.5 || ks.has(keys[i]));
+  };
   for (const n of present) {
     const src = input && typeof input === "object" ? input[n] || {} : {};
+    const kem = locKem(kemOf(curTn?.[n]), n, hdRows, keys);
+    const kemHd = new Set(kem.flatMap((e) => e.hd));
     const want = new Set(Array.isArray(src.hd_chon) ? src.hd_chon.slice(0, 2000).map((x: unknown) => String(x).slice(0, 300)) : []);
     const chon: string[] = [];
     let tien = 0;
-    hdRows.forEach((r, i) => { if (r.nhom_no === n && want.has(keys[i])) { chon.push(keys[i]); tien += Number(r.con_no || 0); } });
-    const sec = { ke_hoach: str(src.ke_hoach), thang_du_kien: thangOk(src.thang_du_kien), hd_chon: chon.length ? chon : null, so_tien: chon.length ? tien : null };
-    if (sec.ke_hoach || sec.thang_du_kien || sec.hd_chon) out[n] = sec;
-    if (QUA_HAN.includes(n)) for (const f of ["ke_hoach", "thang_du_kien"]) if (!(sec as any)[f]) missing.push(n + "." + f);
+    hdRows.forEach((r, i) => { if (r.nhom_no === n && want.has(keys[i]) && !kemHd.has(keys[i])) { chon.push(keys[i]); tien += Number(r.con_no || 0); } });
+    const sec: any = { ke_hoach: str(src.ke_hoach), thang_du_kien: thangOk(src.thang_du_kien), hd_chon: chon.length ? chon : null, so_tien: chon.length ? tien : null };
+    if (kem.length) sec.kem = kem;
+    if (sec.ke_hoach || sec.thang_du_kien || sec.hd_chon || kem.length) out[n] = sec;
+    if (QUA_HAN.includes(n) && !phuKin(n, kem)) for (const f of ["ke_hoach", "thang_du_kien"]) if (!sec[f]) missing.push(n + "." + f);
   }
   // Chỉ có A1: phải nhập đủ phần A1.
-  if (!present.some((n) => QUA_HAN.includes(n)) && present.includes("A1")) {
+  if (!present.some((n) => QUA_HAN.includes(n)) && present.includes("A1") && !phuKin("A1", kemOf(out.A1))) {
     for (const f of ["ke_hoach", "thang_du_kien"]) if (!out.A1 || !out.A1[f]) missing.push("A1." + f);
   }
   return { ...mergeTheoNhom(out), missing };
 }
-// Cột tổng hợp từ các phần theo nhóm: ke_hoach gộp, tháng sớm nhất, mọi hóa đơn đã chọn, tổng tiền.
+// Cột tổng hợp từ các phần theo nhóm (kể cả phần kèm): ke_hoach gộp, tháng sớm nhất, mọi hóa đơn đã chọn, tổng tiền.
 function mergeTheoNhom(out: Record<string, any>) {
   const secs = NHOM_ORDER.filter((n) => out[n]);
-  const months = secs.map((n) => out[n].thang_du_kien).filter(Boolean).sort();
-  const allChon = secs.flatMap((n) => out[n].hd_chon || []);
-  const sumTien = secs.reduce((t, n) => t + (out[n].so_tien || 0), 0);
+  const parts = secs.flatMap((n) => [{ n, ...out[n], tu_nv: null }, ...kemOf(out[n]).map((e) => ({ n, ...e }))]);
+  const months = parts.map((x) => x.thang_du_kien).filter(Boolean).sort();
+  const allChon = parts.flatMap((x) => x.hd_chon || []);
+  const sumTien = parts.reduce((t, x) => t + (x.so_tien || 0), 0);
   return {
     theo_nhom: secs.length ? out : null,
-    ke_hoach: secs.filter((n) => out[n].ke_hoach).map((n) => n + " (" + (out[n].thang_du_kien || "—") + (out[n].so_tien != null ? " · " + trText(out[n].so_tien) : "") + "): " + out[n].ke_hoach).join("\n") || null,
+    ke_hoach: parts.filter((x) => x.ke_hoach).map((x) => x.n + " (" + (x.thang_du_kien || "—") + (x.so_tien != null ? " · " + trText(x.so_tien) : "")
+      + (x.tu_nv ? " · từ " + x.tu_nv : "") + "): " + x.ke_hoach).join("\n") || null,
     thang_du_kien: months[0] ?? null,
     hd_chon: allChon.length ? allChon : null,
     so_tien_du_kien: allChon.length ? sumTien : null,
@@ -290,28 +314,72 @@ function mergeTheoNhom(out: Record<string, any>) {
 
 // Bỏ các hóa đơn đã chuyển sang sale khác khỏi 1 giải trình đã lưu: gỡ tích chọn, trừ tiền dự kiến thu.
 // conNo: khoá HĐ → còn nợ hiện tại; het: nhóm nợ không còn HĐ nào sau khi chuyển → bỏ phần giải trình nhóm đó.
-// Trả các cột cần cập nhật (null nếu không đổi gì).
-function boHdKhoiGt(g: any, moved: Set<string>, conNo: Map<string, number>, het: Set<string>) {
+// nhomOfKey: khoá HĐ → nhóm nợ; tuNv: tên người giải trình cũ (ghi vào phần kèm mang sang).
+// Trả { upd: cột cần cập nhật (null nếu không đổi), mang: { nhóm → [phần kèm] } giải trình đi theo HĐ sang đơn vị mới }.
+function boHdKhoiGt(g: any, moved: Set<string>, conNo: Map<string, number>, het: Set<string>, nhomOfKey: Map<string, string>, tuNv: string) {
   const tru = (list: string[]) => list.filter((k) => moved.has(k)).reduce((t, k) => t + (conNo.get(k) ?? 0), 0);
+  const mang: Record<string, any[]> = {};
+  const add = (n: string, e: any) => { if (e.hd.length) (mang[n] = mang[n] || []).push(e); };
   if (g.theo_nhom && typeof g.theo_nhom === "object") {
     let doi = false;
     const out: Record<string, any> = {};
     for (const n of NHOM_ORDER) {
       const sec = g.theo_nhom[n];
       if (!sec) continue;
-      if (het.has(n)) { doi = true; continue; }
+      // Phần chính: mọi HĐ nhóm n chuyển đi mang theo giải trình + tháng của nhóm (tiền theo HĐ đã tích).
+      const mv = [...moved].filter((k) => nhomOfKey.get(k) === n);
       const old: string[] = Array.isArray(sec.hd_chon) ? sec.hd_chon : [];
+      const kemOld = kemOf(sec);
+      const kemHd = new Set(kemOld.flatMap((e) => e.hd || []));
+      const mvChinh = mv.filter((k) => !kemHd.has(k));
+      if (mvChinh.length && (sec.ke_hoach || sec.thang_du_kien)) {
+        const chonMv = old.filter((k) => moved.has(k));
+        add(n, { tu_nv: tuNv, ke_hoach: sec.ke_hoach ?? null, thang_du_kien: sec.thang_du_kien ?? null, hd: mvChinh,
+          hd_chon: chonMv.length ? chonMv : null, so_tien: chonMv.length ? tru(old) : null });
+      }
+      // Phần kèm (từ lần chuyển trước) đi tiếp theo HĐ, giữ tên người giải trình gốc.
+      const kem: any[] = [];
+      for (const e of kemOld) {
+        const hd: string[] = Array.isArray(e.hd) ? e.hd : [], ch: string[] = Array.isArray(e.hd_chon) ? e.hd_chon : [];
+        if (!hd.some((k) => moved.has(k))) { kem.push(e); continue; }
+        doi = true;
+        const chMv = ch.filter((k) => moved.has(k));
+        add(n, { ...e, hd: hd.filter((k) => moved.has(k)), hd_chon: chMv.length ? chMv : null, so_tien: chMv.length ? tru(ch) : null });
+        const hdCon = hd.filter((k) => !moved.has(k)), chCon = ch.filter((k) => !moved.has(k));
+        if (hdCon.length) kem.push({ ...e, hd: hdCon, hd_chon: chCon.length ? chCon : null, so_tien: chCon.length ? Number(e.so_tien || 0) - tru(ch) : null });
+      }
+      if (het.has(n)) { doi = true; continue; }
       const chon = old.filter((k) => !moved.has(k));
-      if (chon.length === old.length) { out[n] = sec; continue; }
-      doi = true;
-      out[n] = { ...sec, hd_chon: chon.length ? chon : null, so_tien: chon.length ? Number(sec.so_tien || 0) - tru(old) : null };
+      if (chon.length !== old.length) doi = true;
+      const ns: any = chon.length === old.length ? { ...sec } : { ...sec, hd_chon: chon.length ? chon : null, so_tien: chon.length ? Number(sec.so_tien || 0) - tru(old) : null };
+      if (kem.length) ns.kem = kem; else delete ns.kem;
+      out[n] = ns;
     }
-    return doi ? mergeTheoNhom(out) : null;
+    return { upd: doi ? mergeTheoNhom(out) : null, mang };
   }
   const old: string[] = Array.isArray(g.hd_chon) ? g.hd_chon : [];
   const chon = old.filter((k) => !moved.has(k));
-  if (chon.length === old.length) return null;
-  return { hd_chon: chon.length ? chon : null, so_tien_du_kien: chon.length ? Number(g.so_tien_du_kien || 0) - tru(old) : null };
+  if (chon.length === old.length) return { upd: null, mang };
+  return { upd: { hd_chon: chon.length ? chon : null, so_tien_du_kien: chon.length ? Number(g.so_tien_du_kien || 0) - tru(old) : null }, mang };
+}
+// Thêm phần kèm mang sang vào theo_nhom của đơn vị nhận (gộp với phần kèm cùng người, cùng nội dung, cùng tháng).
+function themKem(tn: any, mang: Record<string, any[]>) {
+  const out: Record<string, any> = { ...(tn && typeof tn === "object" ? tn : {}) };
+  for (const [n, list] of Object.entries(mang)) {
+    const sec = out[n] ? { ...out[n] } : { ke_hoach: null, thang_du_kien: null, hd_chon: null, so_tien: null };
+    const kem = kemOf(sec).map((e) => ({ ...e }));
+    for (const e of list) {
+      const same = kem.find((x) => x.tu_nv === e.tu_nv && x.ke_hoach === e.ke_hoach && x.thang_du_kien === e.thang_du_kien);
+      if (!same) { kem.push({ ...e }); continue; }
+      same.hd = [...new Set([...(same.hd || []), ...e.hd])];
+      const ch = [...new Set([...(same.hd_chon || []), ...(e.hd_chon || [])])];
+      same.so_tien = ch.length ? Number(same.so_tien || 0) + Number(e.so_tien || 0) : null;
+      same.hd_chon = ch.length ? ch : null;
+    }
+    sec.kem = kem;
+    out[n] = sec;
+  }
+  return mergeTheoNhom(out);
 }
 
 // Khoá hóa đơn để lưu danh sách đã tích chọn: số HĐ | ngày HĐ | đến hạn, trùng thì thêm #n theo thứ tự hiện.
@@ -490,7 +558,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       const fullUnit = (k: string) => perm.all || (unitVis.get(k) ?? 0) === (unitTotal.get(k) ?? 0);
       // "Cần cập nhật" tính trên số trọn đơn vị ở server (lệch > 10% và > 10 triệu so với lúc lưu).
       // Giải trình theo nhóm: nhóm bắt buộc mới phát sinh (vd sau khi nạp lại) mà chưa có phần giải trình → cũng cần cập nhật.
-      const thieuNhom = (r: any) => !!r.theo_nhom && [...(qhNhom.get(uk(r)) ?? [])].some((n) => !(r.theo_nhom[n] && r.theo_nhom[n].ke_hoach));
+      const thieuNhom = (r: any) => !!r.theo_nhom && [...(qhNhom.get(uk(r)) ?? [])].some((n) => !(r.theo_nhom[n] && (r.theo_nhom[n].ke_hoach || kemOf(r.theo_nhom[n]).some((e) => e.ke_hoach))));
       const canCapNhat = (r: any) => r.ky === ky && r.trang_thai !== "nhap" && (thieuNhom(r) || (r.du_no_qua_han != null
         && Math.abs((qhFull.get(uk(r)) ?? 0) - Number(r.du_no_qua_han)) > Math.max(10e6, 0.1 * Math.abs(Number(r.du_no_qua_han)))));
       // Tên hiển thị của nhóm: họ tên area manager, hoặc tên sale.
@@ -579,6 +647,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       if (eg) throw new Error(eg.message);
       const live = pair.filter((r) => !r.loai_tru);
       const logs: any[] = [];
+      const mangAll: Record<string, any[]> = {}; // giải trình đi theo HĐ sang đơn vị nhận, theo nhóm nợ
       for (const nhom of new Set(moving.map((r) => nhomOf(cov, r.ten_nv, ky)))) {
         const g = (gts ?? []).find((x) => x.nhom_gt === nhom);
         if (!g) continue;
@@ -591,7 +660,11 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         const coNo = (rs: any[]) => new Set(rs.filter((r) => Number(r.con_no || 0) > 0.5).map((r) => r.nhom_no));
         const conLai = coNo(hdRows.filter((r) => !movingIds.has(r.id)));
         const het = new Set([...coNo(hdRows)].filter((n) => !conLai.has(n)));
-        const upd: Record<string, unknown> = { ...(boHdKhoiGt(g, moved, conNo, het) ?? {}) };
+        const nhomOfKey = new Map(keys.map((k, i) => [k, hdRows[i].nhom_no]));
+        const tuNv = [...new Set(moving.filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom).map((r) => r.ten_nv))].join(", ");
+        const bo = boHdKhoiGt(g, moved, conNo, het, nhomOfKey, tuNv);
+        for (const [n, list] of Object.entries(bo.mang)) (mangAll[n] = mangAll[n] || []).push(...list);
+        const upd: Record<string, unknown> = { ...(bo.upd ?? {}) };
         if (g.du_no_qua_han != null && truDuNo) upd.du_no_qua_han = Number(g.du_no_qua_han) - truDuNo;
         if (Object.keys(upd).length) {
           const { error } = await D().from("giai_trinh").update(upd).eq("id", g.id);
@@ -600,10 +673,40 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
         logs.push({ giai_trinh_id: g.id, hanh_dong: "chuyen_hd", nguoi: s.username,
           noi_dung: { so_hd: moving.filter((r) => nhomOf(cov, r.ten_nv, ky) === nhom).map((r) => r.so_hd), den_nv: den, bo_tich: [...moved], tru_du_no: truDuNo, ly_do: lyDo } });
       }
-      // Đơn vị nhận hóa đơn đã có giải trình → ghi lịch sử để người giải trình biết có HĐ mới.
-      const gDen = (gts ?? []).find((x) => x.nhom_gt === nhomOf(cov, den, ky));
+      // Đơn vị nhận: giải trình + tháng dự kiến thu của sale cũ đi theo HĐ (phần kèm trong nhóm nợ tương ứng).
+      // Đã có giải trình → thêm phần kèm, cộng số nợ của HĐ có giải trình kèm (không bật "Cần cập nhật" vì HĐ đó).
+      // Chưa có → tạo giải trình chỉ gồm phần kèm: "đã giải trình" nếu phần kèm phủ hết HĐ bắt buộc của đơn vị, không thì nháp.
+      const nhomDen = nhomOf(cov, den, ky);
+      let gDen = (gts ?? []).find((x) => x.nhom_gt === nhomDen);
+      const coMang = Object.keys(mangAll).length > 0;
+      if (coMang) {
+        const kemHd = new Set(Object.values(mangAll).flat().flatMap((e) => e.hd));
+        const unitDen = live.filter((r) => movingIds.has(r.id) || nhomOf(cov, r.ten_nv, ky) === nhomDen);
+        const hdDen = unitDen.filter((r) => HD_GT.includes(r.nhom_no));
+        const keysDen = hdKeys(hdDen);
+        const congKem = hdDen.filter((r, i) => kemHd.has(keysDen[i]) && nhomGt(ky).includes(r.nhom_no)).reduce((t, r) => t + Number(r.con_no || 0), 0);
+        const merged = themKem(gDen?.theo_nhom ?? null, mangAll);
+        if (gDen) {
+          const upd: Record<string, unknown> = { ...merged };
+          if (gDen.du_no_qua_han != null) upd.du_no_qua_han = Number(gDen.du_no_qua_han) + congKem;
+          const { error } = await D().from("giai_trinh").update(upd).eq("id", gDen.id);
+          if (error) throw new Error(error.message);
+        } else {
+          const phuHet = hdDen.every((r, i) => !nhomGt(ky).includes(r.nhom_no) || Number(r.con_no || 0) <= 0.5 || kemHd.has(keysDen[i]));
+          const nvs = [...new Set(unitDen.map((r) => (movingIds.has(r.id) ? den : r.ten_nv)))].sort();
+          const now = new Date().toISOString();
+          const { data: ins, error } = await D().from("giai_trinh").insert({
+            ky, ma_kh: ma, nganh_hang: nganh, nhom_gt: nhomDen, ten_nv: nvs.join(", "), ten_kh: (gts ?? [])[0]?.ten_kh ?? null,
+            du_no_qua_han: congKem, ...merged, trang_thai: phuHet ? "cho_duyet" : "nhap",
+            nguoi_cap_nhat: s.username, cap_nhat_luc: now, ...(phuHet ? { nguoi_gui: s.username, gui_luc: now } : {}),
+          }).select("*").single();
+          if (error) throw new Error(error.message);
+          gDen = ins;
+        }
+      }
+      // Ghi lịch sử đơn vị nhận để người giải trình biết có HĐ mới (kèm giải trình mang sang nếu có).
       if (gDen) logs.push({ giai_trinh_id: gDen.id, hanh_dong: "nhan_hd", nguoi: s.username,
-        noi_dung: { so_hd: moving.map((r) => r.so_hd), tu_nv: [...new Set(moving.map((r) => r.ten_nv))], ly_do: lyDo } });
+        noi_dung: { so_hd: moving.map((r) => r.so_hd), tu_nv: [...new Set(moving.map((r) => r.ten_nv))], kem: coMang ? mangAll : null, ly_do: lyDo } });
 
       // Đổi tên sale trên dòng công nợ (giữ tên kế toán) + lưu để nạp lại cùng kỳ vẫn giữ.
       const { data: cur } = await D().from("chuyen_hd").select("so_hd, tu_nv").eq("ky", ky).eq("ma_kh", ma).eq("nganh_hang", nganh).in("so_hd", moving.map((r) => String(r.so_hd)));
@@ -669,7 +772,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
           return [n, { ...sec, hd_chon: keepHidden(sec.hd_chon, old) }];
         }));
       }
-      const tn = tnIn ? buildTheoNhom(hdRows, keys, tnIn, nhomGt(ky)) : null;
+      const tn = tnIn ? buildTheoNhom(hdRows, keys, tnIn, nhomGt(ky), cur?.theo_nhom ?? null) : null;
       const rec: Record<string, unknown> = {
         ky, ma_kh: ma, nganh_hang: nganh, nhom_gt: nhom, ten_nv: nvs.join(", "),
         ten_kh: str(f.ten_kh, 300) ?? all[0]?.ten_kh ?? cur?.ten_kh ?? null,
