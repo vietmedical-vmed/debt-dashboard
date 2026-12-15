@@ -177,19 +177,17 @@
       // Mọi HĐ của nhóm đã có giải trình kèm (chuyển từ sale khác) → phần chính không bắt buộc.
       const phuKin = kem.length > 0 && picks && picks[n] && picks[n].total === 0;
       const req = batBuoc(G, nhoms, n) && !phuKin;
-      const KemBox = (e, i) => h("div", { key: "kem" + i, className: "rounded-md border border-violet-200 bg-violet-50/70 px-3 py-2 text-[12px]" },
-        h("div", { className: "mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-violet-700" },
-          "Giải trình chuyển kèm hóa đơn từ " + (e.tu_nv || "sale khác") + " · " + ((e.hd || []).length) + " HĐ"),
+      // Phần giải trình đi kèm hóa đơn (tháng khác phần chính): hiện như nội dung thường, chỉ xem.
+      const KemBox = (e, i) => h("div", { key: "kem" + i, className: "flex flex-col gap-0.5 text-[13px]" },
         h("div", { className: "whitespace-pre-wrap text-slate-800" }, e.ke_hoach || "—"),
-        h("div", { className: "mt-0.5 text-slate-600" }, "Tháng dự kiến thu ", h("b", null, e.thang_du_kien || "—"),
-          e.so_tien != null && h("span", null, " · thu ", h("b", null, fmtTr(e.so_tien, 1) + " tr"), " (" + ((e.hd_chon || []).length) + " HĐ)")));
+        h("div", { className: "text-[12px] text-slate-600" }, "Tháng dự kiến thu ", h("b", null, e.thang_du_kien || "—"),
+          e.so_tien != null && h("span", null, " · thu ", h("b", null, fmtTr(e.so_tien, 1) + " tr"))));
       return h("div", { key: n, className: "flex flex-col gap-2.5 rounded-md border " + (isTrenAT(n) ? "border-red-200" : "border-amber-200") + " p-3" },
         h("div", { className: "flex flex-wrap items-center gap-2" },
           h(UI.Badge, { tone: isTrenAT(n) ? "red" : "amber" }, n),
           h("span", { className: "text-[12px] font-semibold text-slate-700" }, NHOM_TEN[n].slice(5)),
           h("span", { className: "ml-auto text-[12px] tabular-nums text-slate-500" }, "Còn nợ " + fmtTr(k[n], 1) + " tr"),
-          !req && h("span", { className: "text-[11px] text-slate-400" }, phuKin ? "· đã có giải trình chuyển kèm" : "· không bắt buộc")),
-        ...kem.map(KemBox),
+          !req && h("span", { className: "text-[11px] text-slate-400" }, phuKin ? "" : "· không bắt buộc")),
         phuKin && !editable && !(sec && sec.ke_hoach) ? null :
         editable
           ? h(React.Fragment, null,
@@ -202,7 +200,8 @@
           : h(React.Fragment, null,
               ro("Giải trình & kế hoạch xử lý", sec && sec.ke_hoach),
               h(TongChon, { pick: picks && picks[n], editable: false, n }),
-              ro("Tháng dự kiến thu", sec && sec.thang_du_kien)));
+              ro("Tháng dự kiến thu", sec && sec.thang_du_kien)),
+        ...kem.map(KemBox));
     };
 
     return h("div", { className: "flex flex-col gap-3" },
@@ -357,7 +356,7 @@
                 h("div", { className: "mb-1 flex items-center gap-2" }, h("b", null, fmtKyLabel(g.ky)), h(D.StatusBadge, { st: D.stOf(g) }),
                   g.du_no_qua_han != null && h("span", { className: "text-slate-400" }, D.gtLabel(g.ky) + " lúc gửi: " + fmtTr(g.du_no_qua_han) + " tr")),
                 D.gtLines(g).map((x, i) => h("div", { key: i, className: "mb-1" },
-                  h("div", { className: "whitespace-pre-wrap text-slate-700" }, x.n && h("b", { className: "mr-1" }, x.n + (x.tu_nv ? " (từ " + x.tu_nv + ")" : "") + ":"), x.ke_hoach || "—"),
+                  h("div", { className: "whitespace-pre-wrap text-slate-700" }, x.n && h("b", { className: "mr-1" }, x.n + ":"), x.ke_hoach || "—"),
                   h("div", { className: "text-slate-500" }, "Dự kiến thu tháng " + (x.thang_du_kien || "—") + (x.so_tien != null ? " · " + fmtTr(x.so_tien, 1) + " tr" : "")))),
                 g.nhan_xet && h("div", { className: "text-slate-500" }, h("b", null, "Nhận xét QL: "), g.nhan_xet)))))),
           h("div", { className: "min-w-0 xl:col-span-3" },
@@ -391,8 +390,7 @@
                         ...list.map(({ r, key }, i) => h("tr", { key, onClick: () => toggle(key),
                           className: "cursor-pointer " + (sel.has(key) ? (cmode ? "bg-orange-50 hover:bg-orange-100/60" : "bg-blue-50 hover:bg-blue-100/60") : T.row(i)) },
                           h("td", { className: "px-3 py-2 text-center", onClick: (e) => e.stopPropagation() },
-                            h("input", { type: "checkbox", checked: sel.has(key) && chonDuoc(key), onChange: () => toggle(key), disabled: !chonDuoc(key), className: cmode ? cbC : cb,
-                              title: chonDuoc(key) ? undefined : "Hóa đơn đã có giải trình chuyển kèm từ " + kemMap.get(key).tu_nv,
+                            h("input", { type: "checkbox", checked: chonDuoc(key) ? sel.has(key) : (kemMap.get(key).hd_chon || []).includes(key), onChange: () => toggle(key), disabled: !chonDuoc(key), className: cmode ? cbC : cb,
                               "aria-label": (cmode ? "Chọn chuyển hóa đơn " : "Chọn hóa đơn ") + (r.so_hd || i + 1) })),
                           h("td", { className: T.td + " whitespace-nowrap" }, r.so_hd),
                           h("td", { className: T.td + " whitespace-nowrap" }, fmtDate(r.ngay_hd)),
@@ -400,9 +398,7 @@
                           h("td", { className: T.num }, r.so_ngay_qua_han + " ng"),
                           h("td", { className: T.td }, h(UI.Badge, { tone: isTrenAT(r.nhom_no) ? "red" : "amber" }, r.nhom_no)),
                           h("td", { className: T.td + " whitespace-nowrap text-[11px]" }, r.ten_nv,
-                            r.ten_nv_goc && h("div", { className: "text-[10px] text-slate-400", title: "Tên sale trong file kế toán (hóa đơn đã chuyển)" }, "KT: " + r.ten_nv_goc),
-                            kemMap.has(key) && h("div", { className: "text-[10px] text-violet-700", title: "Giải trình chuyển kèm hóa đơn" },
-                              "GT " + kemMap.get(key).tu_nv + " · " + (kemMap.get(key).thang_du_kien || "—") + ((kemMap.get(key).hd_chon || []).includes(key) ? " · có thu" : ""))),
+                            ),
                           h("td", { className: T.num }, fmtTr(r.con_no, 1)),
                           (() => {
                             const ct = [r.bbbg, r.hop_dong_ban, r.khong_chung_tu ? "Thiếu BBBG/ĐCCN" : null, r.ghi_chu].filter(Boolean).join(" · ") || "—";
@@ -425,7 +421,7 @@
       [L + " (tr)"]: Math.round(k.qua_han / 1e5) / 10, [L + " kỳ trước (tr)"]: Math.round(k.prev_qua_han / 1e5) / 10,
       "Tổng dư nợ (tr)": Math.round(k.tong / 1e5) / 10, "Thu trong tháng (tr)": Math.round(k.thu / 1e5) / 10,
       "Quá hạn lâu nhất (ngày)": k.max_ngay, "Trạng thái": D.TRANG_THAI[k.trang_thai].label + (k.can_cap_nhat ? " (cần cập nhật)" : ""),
-      "Giải trình & kế hoạch xử lý": k.gt ? k.gt.ke_hoach : "", "Tháng dự kiến thu": k.gt ? D.gtLines(k.gt).filter((x) => x.thang_du_kien).map((x) => (x.n ? x.n + (x.tu_nv ? " (từ " + x.tu_nv + ")" : "") + ": " : "") + x.thang_du_kien).join("; ") : "",
+      "Giải trình & kế hoạch xử lý": k.gt ? k.gt.ke_hoach : "", "Tháng dự kiến thu": k.gt ? D.gtLines(k.gt).filter((x) => x.thang_du_kien).map((x) => (x.n ? x.n + ": " : "") + x.thang_du_kien).join("; ") : "",
       "Tiền dự kiến thu (tr)": k.gt && k.gt.so_tien_du_kien != null ? Math.round(k.gt.so_tien_du_kien / 1e5) / 10 : "",
       "Nhận xét quản lý": k.gt ? k.gt.nhan_xet : "",
     }));
@@ -493,7 +489,7 @@
                 h("td", { className: T.num }, fmtTr(k.thu)),
                 h("td", { className: T.td + " whitespace-nowrap text-[12px]" }, k.gt && k.trang_thai !== "chua" && D.gtLines(k.gt).some((x) => x.thang_du_kien)
                   ? D.gtLines(k.gt).filter((x) => x.thang_du_kien).map((x, j) => h("div", { key: j },
-                      x.n && h("span", { className: "mr-1 text-slate-400", title: x.tu_nv ? "Giải trình chuyển kèm HĐ từ " + x.tu_nv : undefined }, x.n + (x.tu_nv ? "*" : "") + ":"), x.thang_du_kien,
+                      x.n && h("span", { className: "mr-1 text-slate-400" }, x.n + ":"), x.thang_du_kien,
                       x.so_tien != null && h("span", { className: "ml-1 text-[11px] text-slate-500" }, "· " + fmtTr(x.so_tien, 1) + " tr")))
                   : h("span", { className: "text-slate-300" }, "—")),
                 h("td", { className: T.td }, h("div", { className: "flex flex-col items-start gap-1" },

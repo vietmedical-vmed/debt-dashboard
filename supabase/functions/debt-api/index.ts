@@ -295,17 +295,48 @@ function buildTheoNhom(hdRows: any[], keys: string[], input: any, QUA_HAN: strin
   }
   return { ...mergeTheoNhom(out), missing };
 }
+// Gộp phần cùng tháng dự kiến thu trong 1 nhóm nợ (quyết định 2026-12-15: cùng tháng, cùng KH thì gộp làm 1):
+// các phần kèm cùng tháng gộp với nhau; phần kèm cùng tháng với phần chính gộp vào phần chính (người giải trình sửa được).
+const uniqJoin = (list: unknown[], sep: string) => [...new Set(list.map((x) => String(x ?? "").trim()).filter(Boolean))].join(sep) || null;
+function gopKem(sec: any) {
+  const kem = kemOf(sec);
+  if (!kem.length) return sec;
+  const byThang = new Map<string, any[]>();
+  for (const e of kem) { const t = e.thang_du_kien ?? ""; byThang.set(t, [...(byThang.get(t) ?? []), e]); }
+  const out = { ...sec };
+  const kemMoi: any[] = [];
+  for (const [t, list] of byThang) {
+    const chon = [...new Set(list.flatMap((e) => e.hd_chon || []))] as string[];
+    const tien = list.reduce((x, e) => x + (e.so_tien != null ? Number(e.so_tien) : 0), 0);
+    if (t && t === out.thang_du_kien) {
+      const main: string[] = out.hd_chon || [];
+      const all = [...main, ...chon.filter((k) => !main.includes(k))];
+      out.hd_chon = all.length ? all : null;
+      out.so_tien = all.length ? Number(out.so_tien || 0) + tien : null;
+      out.ke_hoach = uniqJoin([out.ke_hoach, ...list.map((e) => e.ke_hoach)], "\n");
+      continue;
+    }
+    if (list.length === 1) { kemMoi.push(list[0]); continue; }
+    kemMoi.push({
+      tu_nv: uniqJoin(list.map((e) => e.tu_nv), ", "), ke_hoach: uniqJoin(list.map((e) => e.ke_hoach), "\n"), thang_du_kien: t || null,
+      hd: [...new Set(list.flatMap((e) => e.hd || []))], hd_chon: chon.length ? chon : null, so_tien: chon.length ? tien : null,
+    });
+  }
+  if (kemMoi.length) out.kem = kemMoi; else delete out.kem;
+  return out;
+}
 // Cột tổng hợp từ các phần theo nhóm (kể cả phần kèm): ke_hoach gộp, tháng sớm nhất, mọi hóa đơn đã chọn, tổng tiền.
 function mergeTheoNhom(out: Record<string, any>) {
+  for (const n of NHOM_ORDER) if (out[n]) out[n] = gopKem(out[n]);
   const secs = NHOM_ORDER.filter((n) => out[n]);
-  const parts = secs.flatMap((n) => [{ n, ...out[n], tu_nv: null }, ...kemOf(out[n]).map((e) => ({ n, ...e }))]);
+  const parts = secs.flatMap((n) => [{ n, ...out[n] }, ...kemOf(out[n]).map((e) => ({ n, ...e }))]);
   const months = parts.map((x) => x.thang_du_kien).filter(Boolean).sort();
   const allChon = parts.flatMap((x) => x.hd_chon || []);
   const sumTien = parts.reduce((t, x) => t + (x.so_tien || 0), 0);
   return {
     theo_nhom: secs.length ? out : null,
     ke_hoach: parts.filter((x) => x.ke_hoach).map((x) => x.n + " (" + (x.thang_du_kien || "—") + (x.so_tien != null ? " · " + trText(x.so_tien) : "")
-      + (x.tu_nv ? " · từ " + x.tu_nv : "") + "): " + x.ke_hoach).join("\n") || null,
+      + "): " + x.ke_hoach).join("\n") || null,
     thang_du_kien: months[0] ?? null,
     hd_chon: allChon.length ? allChon : null,
     so_tien_du_kien: allChon.length ? sumTien : null,

@@ -247,8 +247,8 @@
     const tien = parts.filter((x) => x.so_tien != null);
     return {
       ...sec,
-      ke_hoach: parts.filter((x) => x.ke_hoach).map((x) => (x.tu_nv ? "[Từ " + x.tu_nv + "] " : "") + x.ke_hoach).join("\n") || null,
-      thang_du_kien: parts.filter((x) => x.thang_du_kien).map((x) => x.thang_du_kien + (x.tu_nv ? " (" + x.tu_nv + ")" : "")).join("; ") || null,
+      ke_hoach: parts.filter((x) => x.ke_hoach).map((x) => x.ke_hoach).join("\n") || null,
+      thang_du_kien: parts.filter((x) => x.thang_du_kien).map((x) => x.thang_du_kien).join("; ") || null,
       so_tien: tien.length ? tien.reduce((t, x) => t + Number(x.so_tien), 0) : null,
     };
   };
