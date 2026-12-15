@@ -49,19 +49,27 @@
     const lines = [];
     let duNo = 0, chuaKh = 0, nChua = 0, nThieuTien = 0;
     const buChua = new Map();
+    // Theo người giải trình × BU: dư nợ A1–A4, phần chưa có kế hoạch, tiền dự kiến theo cột timeline.
+    const nguoi = new Map();
     for (const x of khach) {
       const no = NHOM_NO.reduce((t, n) => t + (x[n] || 0), 0);
       if (no <= 0.5 && !x.gt) continue;
       duNo += no;
+      const ten = x.nhom_label || x.ten_nv || "—";
+      const pk = x.nganh_hang + "\u0001" + ten;
+      let ng = nguoi.get(pk);
+      if (!ng) nguoi.set(pk, ng = { pk, nganh: x.nganh_hang, ten, duNo: 0, chua: 0, tong: 0, b: {}, kh: new Set() });
+      ng.duNo += no;
+      ng.kh.add(x.ma_kh);
       let planned = 0;
       for (const l of planLines(x.gt)) {
         if (!l.thang) continue;
         if (!l.tien) { nThieuTien++; continue; }
         planned += l.tien;
-        lines.push({ ...l, key: x.key, ma_kh: x.ma_kh, ten_kh: x.ten_kh, nganh: x.nganh_hang, sale: x.nhom_label || x.ten_nv });
+        lines.push({ ...l, key: x.key, pk, ma_kh: x.ma_kh, ten_kh: x.ten_kh, nganh: x.nganh_hang, sale: ten });
       }
       const thieu = Math.max(0, no - planned);
-      if (thieu > 0.5) { chuaKh += thieu; buChua.set(x.nganh_hang, (buChua.get(x.nganh_hang) || 0) + thieu); }
+      if (thieu > 0.5) { chuaKh += thieu; ng.chua += thieu; buChua.set(x.nganh_hang, (buChua.get(x.nganh_hang) || 0) + thieu); }
       if (no > 0.5 && !x.gt) nChua++;
     }
     // Cột timeline: [đã qua] + tháng ky+1 … ; tối đa SO_COT_MAX cột kể cả "Đã qua".
@@ -76,10 +84,15 @@
     for (let i = 1; i <= diffMonth(ky, cuoi) - (gop ? 1 : 0); i++) { const t = addMonth(ky, i); buckets.push({ k: t, label: "Tháng " + t.slice(5) + "/" + t.slice(0, 4), short: thangLabel(t) }); }
     if (gop) buckets.push({ k: "sau", label: "Từ tháng " + cuoi.slice(5) + "/" + cuoi.slice(0, 4) + " trở đi", short: "Từ " + thangLabel(cuoi) });
     const bucketOf = (t) => (t <= ky ? "qua" : gop && t >= cuoi ? "sau" : t);
-    for (const l of lines) { l.b = bucketOf(l.thang); l.cach = diffMonth(ky, l.thang); }
+    for (const l of lines) {
+      l.b = bucketOf(l.thang); l.cach = diffMonth(ky, l.thang);
+      const ng = nguoi.get(l.pk);
+      ng.b[l.b] = (ng.b[l.b] || 0) + l.tien;
+      ng.tong += l.tien;
+    }
     const tong = lines.reduce((t, l) => t + l.tien, 0);
     const trong3 = lines.filter((l) => l.cach <= 3).reduce((t, l) => t + l.tien, 0);
-    return { ky, lines, buckets, tong, trong3, duNo, chuaKh, nChua, nThieuTien, buChua };
+    return { ky, lines, buckets, tong, trong3, duNo, chuaKh, nChua, nThieuTien, buChua, nguoi: [...nguoi.values()] };
   }
 
   // Cam kết (giải trình kỳ trước, tháng dự kiến ≤ kỳ) so với thực thu trong kỳ, gộp theo KH × ngành hàng.
@@ -228,6 +241,94 @@
             all ? "Thu gọn" : "Xem thêm " + (units.length - 12) + " khách hàng")));
   }
 
+  // Bảng dự kiến thu theo tháng của từng người giải trình, nhóm theo BU. Cột tháng giống timeline.
+  const sumNguoi = (rows, buckets) => rows.reduce((t, r) => {
+    t.duNo += r.duNo; t.chua += r.chua; t.tong += r.tong;
+    for (const b of buckets) t.b[b.k] = (t.b[b.k] || 0) + (r.b[b.k] || 0);
+    return t;
+  }, { duNo: 0, chua: 0, tong: 0, b: {} });
+
+  function nhomBU(p) {
+    const by = new Map();
+    for (const r of p.nguoi) {
+      if (!by.has(r.nganh)) by.set(r.nganh, { nganh: r.nganh, rows: [] });
+      by.get(r.nganh).rows.push(r);
+    }
+    const groups = [...by.values()].map((g) => {
+      g.rows.sort((a, b) => b.tong - a.tong || b.duNo - a.duNo || a.ten.localeCompare(b.ten, "vi"));
+      return { ...g, sub: sumNguoi(g.rows, p.buckets) };
+    }).sort((a, b) => b.sub.duNo - a.sub.duNo);
+    return { groups, grand: sumNguoi(p.nguoi, p.buckets) };
+  }
+
+  function exportNguoi(p, groups, grand) {
+    const tr = (v) => (v ? Math.round(v / 1e5) / 10 : null);
+    const line = (ten, r) => [ten, ...p.buckets.map((b) => tr(r.b[b.k])), tr(r.tong), tr(r.duNo), r.duNo ? Math.round((1000 * Math.min(r.tong, r.duNo)) / r.duNo) / 10 : null, tr(r.chua)];
+    const aoa = [["BU / Người giải trình", ...p.buckets.map((b) => b.label), "Tổng dự kiến thu", "Dư nợ A1–A4", "% có kế hoạch", "Chưa có kế hoạch"]];
+    for (const g of groups) {
+      aoa.push(line(UI.buName(g.nganh), g.sub));
+      for (const r of g.rows) aoa.push(line("   " + r.ten, r));
+    }
+    aoa.push(line("Tổng cộng", grand));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [{ wch: 36 }, ...p.buckets.map(() => ({ wch: 12 })), { wch: 16 }, { wch: 14 }, { wch: 13 }, { wch: 16 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Du kien thu " + p.ky);
+    XLSX.writeFile(wb, "Du_kien_thu_theo_nguoi_GT_" + p.ky + ".xlsx");
+  }
+
+  function BangNguoi({ p, sel, onSel }) {
+    const T = UI.T;
+    const { groups, grand } = useMemo(() => nhomBU(p), [p]);
+    const BL = " border-l border-slate-200";
+    const STICKY = "sticky left-0 z-[1] shadow-[inset_-1px_0_0_#dadde1]";
+    const selCls = (k) => (sel === k ? " bg-blue-50" : "");
+    const pctCo = (r) => (r.duNo > 0.5 ? Math.min(r.tong, r.duNo) / r.duNo : null);
+    const cells = (r, strong) => [
+      ...p.buckets.map((b, i) => {
+        const v = r.b[b.k] || 0;
+        return h("td", { key: b.k, className: T.num + (i === 0 ? BL : "") + selCls(b.k) + (v ? "" : " text-slate-300"),
+          onClick: v ? () => onSel(b.k) : undefined, style: v ? { cursor: "pointer" } : undefined }, v ? fmtTr(v) : "—");
+      }),
+      h("td", { key: "tong", className: T.num + BL + " font-semibold text-slate-800" }, r.tong ? fmtTr(r.tong) : h("span", { className: "font-normal text-slate-300" }, "—")),
+      h("td", { key: "duNo", className: T.num + BL }, fmtTr(r.duNo)),
+      h("td", { key: "pct", className: T.num + " whitespace-nowrap" }, pctCo(r) == null ? h("span", { className: "text-slate-300" }, "—")
+        : h("span", { className: "inline-flex items-center justify-end gap-2" },
+          !strong && h("span", { className: "h-1.5 w-10 overflow-hidden rounded-full bg-slate-200", "aria-hidden": true },
+            h("span", { className: "block h-full rounded-full bg-blue-500", style: { width: pctCo(r) * 100 + "%" } })),
+          fmtPct(pctCo(r), 0))),
+      h("td", { key: "chua", className: T.num + (r.chua > 0.5e6 ? " text-red-600" : " text-slate-300") }, r.chua > 0.5e6 ? fmtTr(r.chua) : "—"),
+    ];
+    return h(UI.Panel, {
+      title: "Dự kiến thu theo tháng của người giải trình (triệu đồng)",
+      subtitle: p.nguoi.length + " người giải trình × BU · % có kế hoạch = dự kiến thu / dư nợ A1–A4 · Bấm tên tháng hoặc ô số để xem khách hàng của tháng đó",
+      right: p.nguoi.length > 0 && h("button", { type: "button", onClick: () => exportNguoi(p, groups, grand), className: UI.btn.secondary }, h(UI.I.Download, { size: 14 }), "Xuất Excel"),
+    }, !p.nguoi.length
+      ? h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" }, "Không có dư nợ quá hạn.")
+      : h("div", { className: "scroll-shadow max-h-[560px] overflow-auto" },
+        h("table", { className: T.table },
+          h("thead", { className: "sticky top-0 z-[2]" },
+            h("tr", { className: T.headRow },
+              h("th", { className: T.th() + " bg-slate-50 text-left " + STICKY }, "Người giải trình"),
+              p.buckets.map((b, i) => h("th", { key: b.k, className: T.th() + (i === 0 ? BL : "") + (sel === b.k ? " bg-blue-100 text-blue-700" : " bg-slate-50") },
+                h("button", { type: "button", onClick: () => onSel((cur) => (cur === b.k ? null : b.k)), title: b.label + " · bấm để xem khách hàng",
+                  className: "uppercase tracking-wide hover:text-blue-700" }, b.short))),
+              ["Tổng dự kiến", "Dư nợ A1–A4", "% có KH", "Chưa có KH"].map((x, i) => h("th", { key: x, className: T.th() + " bg-slate-50" + (i < 2 ? BL : "") }, x)))),
+          groups.map((g) => h(React.Fragment, { key: g.nganh },
+            groups.length > 1 && h("tr", { className: "border-t border-slate-200 bg-slate-100/70 font-semibold text-slate-700" },
+              h("td", { className: T.td + " " + STICKY + " bg-slate-100" }, UI.buName(g.nganh), h("span", { className: "ml-2 text-[11px] font-normal text-slate-500" }, g.rows.length + " người")),
+              cells(g.sub, true)),
+            g.rows.map((r, i) => h("tr", { key: r.pk, className: T.row(i) + " border-t border-slate-100" },
+              h("td", { className: T.td + " " + STICKY + (i % 2 ? " bg-slate-50" : " bg-white") },
+                h("div", { className: "max-w-[260px] truncate font-medium text-slate-800", title: r.ten }, r.ten),
+                h("div", { className: "text-[11px] text-slate-400" }, r.kh.size + " KH")),
+              cells(r, false))))),
+          h("tfoot", { className: "sticky bottom-0 z-[2]" },
+            h("tr", { className: "border-t-2 border-slate-300 bg-slate-100 font-semibold text-slate-800" },
+              h("td", { className: T.td + " " + STICKY + " bg-slate-100" }, "Tổng cộng"),
+              cells(grand, true))))));
+  }
+
   function DoiChieu({ hist, loading }) {
     const config = useMemo(() => !hist.length ? null : {
       type: "bar",
@@ -319,6 +420,7 @@
       h("div", { className: "grid gap-4 xl:grid-cols-3" },
         h("div", { className: "xl:col-span-2" }, h(Timeline, { p, sel, onSel: setSel })),
         h(ChiTietThang, { p, sel, onSel: setSel })),
+      h(BangNguoi, { p, sel, onSel: setSel }),
       h("div", { className: "grid gap-4 xl:grid-cols-2" },
         h(DoiChieu, { hist: hist.rows, loading: hist.loading }),
         h(TheoBU, { p })));
