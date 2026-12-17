@@ -46,10 +46,10 @@
   const MIEN_ORDER = { "Miền Bắc": 1, "Miền Trung": 2, "Miền Nam": 3 };
   function teamOfUnit(dir, nvs) {
     const d = [...nvs].sort().map((nv) => dir.get(nv)).find((x) => x && (x.team || x.area));
-    if (!d) return { key: "~", label: "Chưa có trong dm_ps", rank: [9, ""] };
+    if (!d) return { key: "~", label: "Chưa có trong dm_ps", rank: [9, ""], team: null, bu: null };
     // Team trùng tên BU (THNS & CSVT ở nhiều miền) → ghi thêm miền.
     const label = d.team && d.team !== d.bu ? d.team : [d.team, d.area].filter(Boolean).join(" · ");
-    return { key: [d.area, d.team].join("|"), label, rank: [MIEN_ORDER[d.area] || 8, d.team || ""] };
+    return { key: [d.area, d.team].join("|"), label, rank: [MIEN_ORDER[d.area] || 8, d.team || ""], team: d.team || null, bu: d.bu || null };
   }
 
   // Dự kiến thu của kỳ đang xem.
@@ -300,9 +300,137 @@
     XLSX.writeFile(wb, "Du_kien_thu_theo_nguoi_GT_" + p.ky + ".xlsx");
   }
 
+  // ── Xuất Excel KPI: mỗi team 1 file, dự kiến thu của 1 tháng theo người giải trình ──
+  // Mẫu: "KPI công nợ_<team>_<yyyymm>.xlsx", 3 cột BU | Team | Công nợ tháng mm/yyyy (Triệu VNĐ);
+  // dòng đầu là team (tổng), sau đó từng người giải trình.
+  const KPI_TEAMS = ["CH&CS MB", "CH&CS 1 MN", "CH&CS 2 MN", "THNS &CSVT", "CTUT", "CTTM"];
+  // Khớp tên team dm_ps với danh sách KPI: bỏ dấu, ký tự đặc biệt ("CHCS 1 Miền Nam" = "CH&CS 1 MN");
+  // team không ghi miền trong danh sách (THNS & CSVT, CTUT, CTTM) gộp mọi miền.
+  const compactTeam = (v) => UI.deaccent(String(v || "").normalize("NFC").trim())
+    .replace(/mien bac/g, "mb").replace(/mien nam/g, "mn").replace(/mien trung/g, "mt").replace(/[^a-z0-9]/g, "");
+  const KPI_KEYS = KPI_TEAMS.map((label) => ({ label, key: compactTeam(label) }));
+  const kpiTeamOf = (team) => {
+    const c = compactTeam(team);
+    if (!c) return null;
+    const bo = c.replace(/(mb|mn|mt)$/, "");
+    return KPI_KEYS.find((t) => t.key === c) || KPI_KEYS.find((t) => t.key === bo) || null;
+  };
+
+  function buildKpi(p, thang) {
+    const byPk = new Map(p.nguoi.map((r) => [r.pk, r]));
+    const tien = new Map();
+    for (const l of p.lines) if (l.thang === thang) tien.set(l.pk, (tien.get(l.pk) || 0) + l.tien);
+    const teams = new Map(KPI_KEYS.map((t) => [t.label, { label: t.label, bu: new Map(), nguoi: new Map() }]));
+    const khongKhop = new Set();
+    for (const r of byPk.values()) {
+      const t = kpiTeamOf(r.team.team);
+      if (!t) { khongKhop.add(r.team.label); continue; }
+      const g = teams.get(t.label);
+      const bu = r.team.bu || UI.buName(r.nganh);
+      g.bu.set(bu, (g.bu.get(bu) || 0) + r.duNo);
+      g.nguoi.set(r.ten, (g.nguoi.get(r.ten) || 0) + (tien.get(r.pk) || 0));
+    }
+    const out = [...teams.values()].map((g) => ({
+      label: g.label,
+      bu: [...g.bu.entries()].sort((a, b) => b[1] - a[1]).map((x) => x[0])[0] || "",
+      rows: [...g.nguoi.entries()].map(([ten, v]) => ({ ten, v })).sort((a, b) => b.v - a.v || a.ten.localeCompare(b.ten, "vi")),
+    }));
+    return { teams: out, khongKhop: [...khongKhop] };
+  }
+
+  // Ghi .xlsx bằng XML tự dựng (SheetJS bản community không ghi định dạng ô) và nén zip qua XLSX.CFB.
+  const xmlEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  function kpiXlsx(team, thang) {
+    const tr = (v) => Math.round(v / 1e5) / 10;
+    const str = (ref, v, s) => '<c r="' + ref + '"' + (s ? ' s="' + s + '"' : "") + ' t="inlineStr"><is><t>' + xmlEsc(v) + "</t></is></c>";
+    const num = (ref, v) => '<c r="' + ref + '" s="1"><v>' + v + "</v></c>";
+    const head = "Công nợ tháng " + thang.slice(5) + "/" + thang.slice(0, 4) + " (Triệu VNĐ)";
+    const rows = [
+      [str("A1", "BU", 3), str("B1", "Team", 3), str("C1", head, 3)],
+      [str("A2", team.bu), str("B2", team.label), num("C2", tr(team.rows.reduce((t, r) => t + r.v, 0)))],
+      ...team.rows.map((r, i) => [str("A" + (i + 3), team.bu), str("B" + (i + 3), r.ten, 2), num("C" + (i + 3), tr(r.v))]),
+    ];
+    const sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+      + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+      + '<dimension ref="A1:C' + rows.length + '"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="14.4"/>'
+      + '<cols><col min="1" max="1" width="10.88671875" customWidth="1"/><col min="2" max="2" width="18.6640625" customWidth="1"/><col min="3" max="3" width="30.5546875" customWidth="1"/></cols>'
+      + "<sheetData>" + rows.map((c, i) => '<row r="' + (i + 1) + '">' + c.join("") + "</row>").join("") + "</sheetData>"
+      + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>';
+    const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+      + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+      + '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts>'
+      + '<fonts count="2"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>'
+      + '<font><b/><sz val="11"/><color theme="0"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts>'
+      + '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+      + '<fill><patternFill patternType="solid"><fgColor rgb="FF002060"/><bgColor indexed="64"/></patternFill></fill></fills>'
+      + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+      + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+      + '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+      + '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+      + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="left" vertical="top"/></xf>'
+      + '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>'
+      + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+    const files = {
+      "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+        + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        + '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+      "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+      "xl/workbook.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        + '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+      "xl/styles.xml": styles,
+      "xl/worksheets/sheet1.xml": sheet,
+    };
+    const CFB = XLSX.CFB;
+    const zip = CFB.utils.cfb_new();
+    const enc = new TextEncoder();
+    for (const [path, xml] of Object.entries(files)) CFB.utils.cfb_add(zip, path, enc.encode(xml));
+    return CFB.write(zip, { fileType: "zip", type: "array" });
+  }
+
+  function taiFile(bytes, name) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  // Tải lần lượt từng file (trình duyệt có thể hỏi "cho phép tải nhiều tệp" ở lần đầu). Bỏ qua team không có người giải trình.
+  async function exportKpi(p, thang) {
+    const { teams, khongKhop } = buildKpi(p, thang);
+    const co = teams.filter((t) => t.rows.length);
+    for (const t of co) {
+      taiFile(kpiXlsx(t, thang), "KPI công nợ_" + t.label + "_" + thang.replace("-", "") + ".xlsx");
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const bo = teams.filter((t) => !t.rows.length).map((t) => t.label);
+    return { n: co.length, bo, khongKhop };
+  }
+
   function BangNguoi({ p, sel, onSel }) {
     const T = UI.T;
     const { groups, grand } = useMemo(() => nhomBU(p), [p]);
+    const [thangKpi, setThangKpi] = useState(() => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); });
+    const [kpiMsg, setKpiMsg] = useState(null);
+    const [kpiBusy, setKpiBusy] = useState(false);
+    const onKpi = async () => {
+      if (!THANG_RE.test(thangKpi)) { setKpiMsg({ ok: false, text: "Chọn tháng cần xuất." }); return; }
+      setKpiBusy(true); setKpiMsg(null);
+      try {
+        const r = await exportKpi(p, thangKpi);
+        const parts = [r.n ? "Đã xuất " + r.n + " file KPI tháng " + thangKpi.slice(5) + "/" + thangKpi.slice(0, 4) + "." : "Không có team nào trong danh sách KPI có người giải trình."];
+        if (r.bo.length && r.n) parts.push("Không có người giải trình: " + r.bo.join(", ") + ".");
+        if (r.khongKhop.length) parts.push("Team không thuộc danh sách KPI (không xuất): " + r.khongKhop.join(", ") + ".");
+        setKpiMsg({ ok: r.n > 0 && !r.khongKhop.length, text: parts.join(" ") });
+      } catch (e) { setKpiMsg({ ok: false, text: "Lỗi xuất file: " + e.message }); }
+      finally { setKpiBusy(false); }
+    };
     const BL = " border-l border-slate-200";
     const STICKY = "sticky left-0 z-[1] shadow-[inset_-1px_0_0_#dadde1]";
     const selCls = (k) => (sel === k ? " bg-blue-50" : "");
@@ -325,8 +453,17 @@
     return h(UI.Panel, {
       title: "Dự kiến thu theo tháng của người giải trình (triệu đồng)",
       subtitle: p.nguoi.length + " người giải trình · nhóm BU → team · % có kế hoạch = dự kiến thu / dư nợ A1–A4 · Bấm tên tháng hoặc ô số để xem khách hàng của tháng đó",
-      right: p.nguoi.length > 0 && h("button", { type: "button", onClick: () => exportNguoi(p, groups, grand), className: UI.btn.secondary }, h(UI.I.Download, { size: 14 }), "Xuất Excel"),
-    }, !p.nguoi.length
+      right: p.nguoi.length > 0 && h("div", { className: "flex flex-wrap items-center justify-end gap-2" },
+        h("button", { type: "button", onClick: () => exportNguoi(p, groups, grand), className: UI.btn.secondary }, h(UI.I.Download, { size: 14 }), "Xuất Excel"),
+        h("span", { className: "inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white pl-2.5 text-[13px] text-slate-500" },
+          h("label", { htmlFor: "kpi-thang" }, "Tháng"),
+          h("input", { id: "kpi-thang", type: "month", value: thangKpi, onChange: (e) => setThangKpi(e.target.value),
+            className: "rounded-md px-1.5 py-1 text-[13px] text-slate-700 outline-none focus:ring-2 focus:ring-blue-100" }),
+          h("button", { type: "button", onClick: onKpi, disabled: kpiBusy, className: "inline-flex items-center gap-1.5 rounded-r-md border-l border-slate-200 bg-white px-3 py-1.5 text-[13px] text-slate-700 hover:bg-slate-50 disabled:opacity-50",
+            title: "Mỗi team 1 file: " + KPI_TEAMS.join(", ") + " · dự kiến thu của tháng đã chọn theo người giải trình" },
+            h(UI.I.Download, { size: 14 }), kpiBusy ? "Đang xuất…" : "Xuất Excel KPI"))),
+    }, kpiMsg && h("div", { className: "border-b border-slate-100 px-4 py-2 text-[12px] " + (kpiMsg.ok ? "text-emerald-700" : "text-amber-700") }, kpiMsg.text),
+    !p.nguoi.length
       ? h("div", { className: "px-4 py-10 text-center text-[13px] text-slate-400" }, "Không có dư nợ quá hạn.")
       : h("div", { className: "scroll-shadow max-h-[560px] overflow-auto" },
         h("table", { className: T.table },
