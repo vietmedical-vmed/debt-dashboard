@@ -516,7 +516,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
 
     case "list_ky": {
       const { data, error } = await D().from("ky_bao_cao")
-        .select("ky, ky_truoc, ngay_bao_cao, han_giai_trinh, khoa, bien_dong, doi_chieu, imported_at, imported_by")
+        .select("ky, ky_truoc, ngay_bao_cao, han_giai_trinh, khoa, khoa_boi, khoa_luc, bien_dong, doi_chieu, imported_at, imported_by")
         .not("import_id", "is", null).order("ky", { ascending: false });
       if (error) throw new Error(error.message);
       // Số tổng toàn khối (mục I, đối chiếu) chỉ cho người xem được tất cả.
@@ -608,8 +608,9 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
           const full = fullUnit(uk(r));
           return { ...r, _can_cap_nhat: canCapNhat(r), du_no_qua_han: full ? r.du_no_qua_han : null, ten_nv: full ? r.ten_nv : null };
         }),
-        // null = sửa được tất cả (admin, manager); còn lại: khoá "ma_kh\u0001ngành\u0001nhóm" được giải trình
-        can_edit_keys: perm.role === "admin" || perm.role === "manager" ? null
+        // null = sửa được tất cả (admin, manager); còn lại: khoá "ma_kh\u0001ngành\u0001nhóm" được giải trình.
+        // Kỳ đã khoá: không ai sửa được (kể cả admin) → [].
+        can_edit_keys: meta.khoa ? [] : perm.role === "admin" || perm.role === "manager" ? null
           : [...unitNhom.entries()].filter(([k, nhom]) => canEditNhom(perm, s.username, nhom, unitMine.has(k))).map(([k]) => k),
         nhom_label: nhomLabel,
         phe_duyet: PHE_DUYET,
@@ -643,7 +644,7 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
       return {
         hoa_don: visible, lich_su: histOut, log: (logs ?? []).map((l) => (full ? l : { ...l, noi_dung: null })),
         // Admin: danh sách sale nhận được hóa đơn chuyển (file kế toán ghi nhầm tên sale).
-        ds_sale: perm.canImport ? dsSale(dir) : undefined,
+        ds_sale: perm.canImport && !meta.khoa ? dsSale(dir) : undefined,
       };
     }
 
@@ -973,12 +974,24 @@ async function handle(db: SupabaseClient, s: Session, action: string, p: any) {
     case "set_ky": {
       if (perm.role !== "admin") throw new HttpError("forbidden", 403);
       const ky = needKy(p.ky);
-      const upd: Record<string, unknown> = { updated_at: new Date().toISOString() };
-      if ("han_giai_trinh" in p) upd.han_giai_trinh = dateOrNull(p.han_giai_trinh);
-      if ("khoa" in p) upd.khoa = !!p.khoa;
-      const { error } = await D().from("ky_bao_cao").update(upd).eq("ky", ky);
+      const cur = await getKyRow(db, ky);
+      if (!cur) throw new HttpError("not_found", 404);
+      const now = new Date().toISOString();
+      const upd: Record<string, unknown> = { updated_at: now };
+      // Kỳ đã khoá: chỉ được mở khoá, không đổi hạn giải trình.
+      if ("han_giai_trinh" in p) {
+        if (cur.khoa) throw new HttpError("ky_da_khoa");
+        upd.han_giai_trinh = dateOrNull(p.han_giai_trinh);
+      }
+      if ("khoa" in p && !!p.khoa !== !!cur.khoa) {
+        upd.khoa = !!p.khoa;
+        upd.khoa_boi = s.username;
+        upd.khoa_luc = now;
+      }
+      const { data, error } = await D().from("ky_bao_cao").update(upd).eq("ky", ky)
+        .select("ky, khoa, khoa_boi, khoa_luc, han_giai_trinh").single();
       if (error) throw new Error(error.message);
-      return { ok: true };
+      return { row: data };
     }
 
     // ── Gắn tên NV ↔ tài khoản (admin) ──

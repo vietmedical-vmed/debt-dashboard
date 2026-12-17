@@ -302,13 +302,24 @@
   function KyBaoCao({ nonce }) {
     const list = D.useKyList();
     const [msg, setMsg] = useState(null);
+    const [over, setOver] = useState({}); // kỳ vừa đổi (khoá / mở) → hiện ngay, không chờ tải lại danh sách
     const upd = async (ky, patch) => {
       setMsg(null);
-      try { await api("set_ky", { ky, ...patch }); D.invalidate(); setMsg({ ok: true, text: "Đã lưu " + fmtKyLabel(ky) }); }
-      catch (e) { setMsg({ ok: false, text: errorText(e.message) }); }
+      try {
+        const r = await api("set_ky", { ky, ...patch });
+        D.invalidate();
+        if (r && r.row) setOver((o) => ({ ...o, [ky]: r.row }));
+        setMsg({ ok: true, text: "khoa" in patch ? (patch.khoa ? "Đã khoá " : "Đã mở khoá ") + fmtKyLabel(ky) : "Đã lưu " + fmtKyLabel(ky) });
+      } catch (e) { setMsg({ ok: false, text: errorText(e.message) }); }
     };
-    const rows = list.rows || [];
-    return h(UI.Panel, { title: "2. Kỳ báo cáo", subtitle: "Đặt hạn giải trình cho sale. Khoá kỳ khi đã chốt — không ai sửa/duyệt được nữa." },
+    const khoa = (k, on) => {
+      const text = on
+        ? "Khoá kỳ " + fmtKyLabel(k.ky) + "?\n\nSau khi khoá, mọi người (kể cả admin) chỉ xem được: không lưu / sửa giải trình, không chuyển hóa đơn, không nạp lại file, không đổi hạn giải trình."
+        : "Mở khoá kỳ " + fmtKyLabel(k.ky) + "?\n\nSale / area manager sẽ sửa được giải trình của kỳ này trở lại.";
+      if (window.confirm(text)) upd(k.ky, { khoa: on });
+    };
+    const rows = (list.rows || []).map((k) => (over[k.ky] ? { ...k, ...over[k.ky] } : k));
+    return h(UI.Panel, { title: "2. Kỳ báo cáo", subtitle: "Đặt hạn giải trình cho sale. Khoá kỳ khi đã chốt — mọi người (kể cả admin) chỉ xem, không cập nhật được. Cần sửa thì mở khoá." },
       msg && h("div", { className: "px-4 pt-3" }, msg.ok ? h("span", { className: "text-[13px] text-green-700" }, msg.text) : h(UI.ErrorBox, null, msg.text)),
       rows.length === 0 ? h("div", { className: "p-4 text-[13px] text-slate-400" }, "Chưa có kỳ nào.")
       : h("table", { className: T.table },
@@ -318,10 +329,14 @@
             h("td", { className: T.td }, fmtDate(k.ngay_bao_cao)),
             h("td", { className: T.td }, k.imported_at ? new Date(k.imported_at).toLocaleString("vi-VN") : "—"),
             h("td", { className: T.td }, k.imported_by || "—"),
-            h("td", { className: T.td }, h("input", { type: "date", defaultValue: k.han_giai_trinh || "", className: UI.input + " w-40",
-              onBlur: (e) => { if ((e.target.value || null) !== (k.han_giai_trinh || null)) upd(k.ky, { han_giai_trinh: e.target.value || null }); } })),
-            h("td", { className: T.td }, h("label", { className: "flex items-center gap-2 text-[13px]" },
-              h("input", { type: "checkbox", defaultChecked: !!k.khoa, onChange: (e) => upd(k.ky, { khoa: e.target.checked }) }), k.khoa ? "Đã khoá" : "Mở")))))));
+            h("td", { className: T.td }, k.khoa ? fmtDate(k.han_giai_trinh)
+              : h("input", { key: "han" + k.ky, type: "date", defaultValue: k.han_giai_trinh || "", className: UI.input + " w-40",
+                onBlur: (e) => { if ((e.target.value || null) !== (k.han_giai_trinh || null)) upd(k.ky, { han_giai_trinh: e.target.value || null }); } })),
+            h("td", { className: T.td }, h("div", { className: "flex items-center gap-3 text-[13px]" },
+              k.khoa ? h(UI.Badge, { tone: "red" }, "Đã khoá") : h(UI.Badge, { tone: "green" }, "Đang mở"),
+              h("button", { type: "button", onClick: () => khoa(k, !k.khoa), className: (k.khoa ? btn.secondary : btn.primary) + " whitespace-nowrap" }, k.khoa ? "Mở khoá" : "Khoá kỳ"),
+              k.khoa_boi && h("span", { className: "text-[11px] text-slate-400" },
+                (k.khoa ? "Khoá" : "Mở") + " bởi " + k.khoa_boi + (k.khoa_luc ? " lúc " + new Date(k.khoa_luc).toLocaleString("vi-VN") : "")))))))));
   }
 
   // ── 3. Gắn tên sale ↔ tài khoản ───────────────────────────────────

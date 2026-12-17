@@ -454,11 +454,11 @@
     const han = D.hanInfo(data.meta.han_giai_trinh);
     const sel = open && khach.find((k) => k.key === open);
     const L = D.gtLabel(data.meta.ky);
+    const locked = !!(kyMeta && kyMeta.khoa);
 
     return h("div", { className: "flex flex-col gap-3" },
       data.meta.han_giai_trinh && h("div", { className: "flex items-center gap-2 rounded-md border px-3 py-2 text-[13px] " + (han.days < 0 ? "border-red-200 bg-red-50 text-red-700" : "border-blue-200 bg-blue-50 text-blue-800") },
-        h(UI.I.Clock, { size: 14 }), "Hạn giải trình " + fmtKyLabel(data.meta.ky) + ": " + fmtDate(data.meta.han_giai_trinh) + " (" + han.text + ")",
-        kyMeta && kyMeta.khoa && " · Kỳ đã khoá"),
+        h(UI.I.Clock, { size: 14 }), "Hạn giải trình " + fmtKyLabel(data.meta.ky) + ": " + fmtDate(data.meta.han_giai_trinh) + " (" + han.text + ")"),
       h("div", { className: "flex flex-wrap items-center gap-2" },
         h(UI.Segmented, { value: tt, onChange: (v) => R.setQuery({ tt: v === "all" ? "" : v }),
           options: [{ key: "all", label: "Tất cả", count: counts.all }, ...D.STATUS_LIST.map((st) => ({ key: st, label: D.TRANG_THAI[st].label, count: counts[st] || 0 })), { key: "can_cap_nhat", label: "Cần cập nhật", count: counts.can_cap_nhat || 0 },
@@ -475,7 +475,8 @@
                 .map((x, i) => h("th", { key: i, className: "px-3 py-2 text-center align-middle font-semibold" + (i === 0 ? " min-w-[200px]" : i === 1 ? " min-w-[140px]" : "") }, x)))),
             h("tbody", null, list.map((k, i) => {
               const d = k.qua_han - k.prev_qua_han;
-              const action = isMine(k) && (k.trang_thai === "chua" || (!D.PHE_DUYET && !(kyMeta && kyMeta.khoa)) || ["nhap", "tra_lai"].includes(k.trang_thai)) ? (k.trang_thai === "chua" ? "Giải trình" : "Sửa")
+              const action = locked ? "Xem"
+                : isMine(k) && (k.trang_thai === "chua" || !D.PHE_DUYET || ["nhap", "tra_lai"].includes(k.trang_thai)) ? (k.trang_thai === "chua" ? "Giải trình" : "Sửa")
                 : k.nv.some((nv) => approveNv.has(nv)) && k.trang_thai === "cho_duyet" ? "Duyệt" : "Xem";
               return h("tr", { key: k.key, className: T.row(i) + " cursor-pointer", onClick: () => setOpen(k.key) },
                 h("td", { className: T.td + " max-w-[300px] whitespace-nowrap" }, h("div", { className: "truncate font-medium text-slate-800", title: k.ten_kh + (k.ten_kh_goc && k.ten_kh_goc !== k.ten_kh ? "\n" + k.ten_kh_goc : "") }, k.ten_kh), h("div", { className: "text-[11px] text-slate-400" }, k.ma_kh + " · " + (k.loai_hinh || ""))),

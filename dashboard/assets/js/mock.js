@@ -382,7 +382,7 @@
             const cap = g.ky === p.ky && (thieu || (g.du_no_qua_han != null && Math.abs(qh - g.du_no_qua_han) > Math.max(10e6, 0.1 * Math.abs(g.du_no_qua_han))));
             return full ? { ...g, _can_cap_nhat: cap } : { ...g, du_no_qua_han: null, ten_nv: null, _can_cap_nhat: cap };
           }),
-          can_edit_keys: P.role === "admin" || P.role === "manager" ? null : [...unitNhom.entries()].filter(([k, nhom]) => canEditNhom(P, u.username, nhom, unitMine.has(k))).map(([k]) => k),
+          can_edit_keys: meta.khoa ? [] : P.role === "admin" || P.role === "manager" ? null : [...unitNhom.entries()].filter(([k, nhom]) => canEditNhom(P, u.username, nhom, unitMine.has(k))).map(([k]) => k),
           nhom_label: label,
           phe_duyet: PHE_DUYET,
           ps_dir: [...new Set([...aggV, ...(S.hang_vay[bcId] || []).filter((r) => canSee(P, r))].map((r) => r.ten_nv))].map((nv) => {
@@ -402,7 +402,7 @@
           .map((g) => (full ? g : { ...g, du_no_qua_han: null, ten_nv: null }));
         const ids = hist.map((h) => h.id);
         return { ok: true, hoa_don: hd, lich_su: hist, log: S.log.filter((l) => ids.includes(l.giai_trinh_id)).sort((a, b) => b.luc.localeCompare(a.luc)).map((l) => (full ? l : { ...l, noi_dung: null })),
-          ds_sale: P.canImport ? dsSale() : undefined };
+          ds_sale: P.canImport && !meta.khoa ? dsSale() : undefined };
       }
       // Admin chuyển hóa đơn sang sale khác (giống debt-api chuyen_hd, sql/09).
       case "chuyen_hd": {
@@ -581,10 +581,10 @@
       case "set_ky": {
         if (P.role !== "admin") err("forbidden");
         const k = S.ky[p.ky]; if (!k) err("not_found");
-        if ("han_giai_trinh" in p) k.han_giai_trinh = p.han_giai_trinh || null;
-        if ("khoa" in p) k.khoa = !!p.khoa;
+        if ("han_giai_trinh" in p) { if (k.khoa) err("ky_da_khoa"); k.han_giai_trinh = p.han_giai_trinh || null; }
+        if ("khoa" in p && !!p.khoa !== !!k.khoa) { k.khoa = !!p.khoa; k.khoa_boi = u.username; k.khoa_luc = new Date().toISOString(); }
         await save(S);
-        return { ok: true };
+        return { ok: true, row: { ky: k.ky, khoa: k.khoa, khoa_boi: k.khoa_boi || null, khoa_luc: k.khoa_luc || null, han_giai_trinh: k.han_giai_trinh } };
       }
       case "list_sale_map": {
         if (P.role !== "admin") err("forbidden");

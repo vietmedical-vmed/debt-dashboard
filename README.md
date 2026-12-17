@@ -69,7 +69,7 @@ dashboard/                 → deploy GitHub Pages
   assets/js/data.js        tải + tổng hợp số liệu kỳ, bộ lọc chung
   assets/js/screens/*.js   tong-quan, giai-trinh, theo-sale, hang-vay, quan-tri
 supabase/functions/debt-login, debt-api
-sql/01_schema_app_debt.sql, sql/02_thang_du_kien.sql, sql/03_giai_trinh_kh_nganh.sql, sql/04_giai_trinh_nhom.sql … sql/09_chuyen_hoa_don.sql (chạy theo thứ tự số; sql/08: bảng app_debt.gan_sale gán lại sale giải trình theo nhóm sản phẩm của hóa đơn; sql/09: bảng app_debt.chuyen_hd lưu các hóa đơn admin chuyển tay sang sale khác khi file kế toán ghi nhầm tên, nạp lại cùng kỳ vẫn giữ)
+sql/01_schema_app_debt.sql, sql/02_thang_du_kien.sql, sql/03_giai_trinh_kh_nganh.sql, sql/04_giai_trinh_nhom.sql … sql/10_khoa_ky.sql (chạy theo thứ tự số; sql/10: khoá kỳ — trigger chặn ghi giải trình / chuyển hóa đơn / nạp file cho kỳ đã khoá, lưu người + lúc khoá; sql/08: bảng app_debt.gan_sale gán lại sale giải trình theo nhóm sản phẩm của hóa đơn; sql/09: bảng app_debt.chuyen_hd lưu các hóa đơn admin chuyển tay sang sale khác khi file kế toán ghi nhầm tên, nạp lại cùng kỳ vẫn giữ)
 ```
 
 ## Chạy thử không cần máy chủ

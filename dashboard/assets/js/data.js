@@ -130,6 +130,14 @@
       extra);
   }
 
+  // Kỳ đã khoá: mọi màn chỉ xem (server trả can_edit_keys = [] và chặn mọi thao tác ghi).
+  function KhoaBanner({ kyMeta }) {
+    return h("div", { className: "flex items-center gap-2 rounded-md border border-slate-300 bg-slate-100 px-3 py-2 text-[13px] text-slate-700" },
+      h(UI.I.Lock, { size: 14 }),
+      h("span", null, h("b", null, "Kỳ " + UI.fmtKyLabel(kyMeta.ky) + " đã khoá"), " — chỉ xem, không cập nhật được giải trình.",
+        kyMeta.khoa_boi ? " Khoá bởi " + kyMeta.khoa_boi + (kyMeta.khoa_luc ? " lúc " + new Date(kyMeta.khoa_luc).toLocaleString("vi-VN") : "") + "." : ""));
+  }
+
   // Khung chung: chọn kỳ mặc định = kỳ mới nhất, tải dữ liệu, hiện thanh lọc.
   function KyScreen({ children, extraFilters }) {
     const f = useFilters();
@@ -141,11 +149,17 @@
       return h(UI.Empty, null, "Chưa có kỳ báo cáo nào. Admin vào tab ", h("a", { href: R.href("/quan-tri"), className: UI.btn.link }, "Quản trị"), " để nạp file công nợ kế toán gửi.");
     }
     const ff = { ...f, ky, mienOf: mienMap(st.data) };
+    // Trạng thái khoá: theo get_ky (mới hơn danh sách kỳ trong cache).
+    const kyRow = (list.rows || []).find((k) => k.ky === ky);
+    const kyMeta = kyRow && st.data && st.data.meta && st.data.meta.ky === ky
+      ? { ...kyRow, khoa: !!st.data.meta.khoa, khoa_boi: st.data.meta.khoa_boi ?? kyRow.khoa_boi, khoa_luc: st.data.meta.khoa_luc ?? kyRow.khoa_luc } : kyRow;
     return h(React.Fragment, null,
       h(KyFilterBar, { kyList: list.rows, data: st.data, f: ff, extra: extraFilters }),
       st.error ? h(UI.LoadingBlock, { error: st.error })
         : !st.data ? h(UI.LoadingBlock, null)
-        : children({ data: st.data, f: ff, patchGt: st.patchGt, refetch: st.refetch, kyMeta: (list.rows || []).find((k) => k.ky === ky) }));
+        : h(React.Fragment, null,
+            kyMeta && kyMeta.khoa && h("div", { className: "mb-3" }, h(KhoaBanner, { kyMeta })),
+            children({ data: st.data, f: ff, patchGt: st.patchGt, refetch: st.refetch, kyMeta })));
   }
 
   // ── Tổng hợp ──
@@ -260,6 +274,6 @@
 
   window.DEBT_DATA = {
     NHOM, NHOM_LABEL, NHOM_TREN_AT, nhomGt, a1BatBuoc, gtLabel, TRANG_THAI, PHE_DUYET, STATUS_LIST, DONE, STATUS_BG, stOf, canCapNhat, useKyList, useKyData, loadKy, mienMap, useFilters, hasFilter, KyScreen, applyFilter, sum, groupSum,
-    buildKhach, hanInfo, StatusBadge, invalidate, NHOM_GT_ORDER, isLegacyGt, secOf, gtLines, kemOf, secView,
+    buildKhach, hanInfo, StatusBadge, invalidate, KhoaBanner, NHOM_GT_ORDER, isLegacyGt, secOf, gtLines, kemOf, secView,
   };
 })();
