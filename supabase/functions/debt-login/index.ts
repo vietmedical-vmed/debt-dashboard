@@ -9,6 +9,7 @@
 //   supabase functions deploy debt-login --no-verify-jwt --project-ref nrfxymnfmjhbsgpipvkb
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { ghiLanThu, layIp, LOI_KHOA } from "./gioi_han.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -86,12 +87,18 @@ Deno.serve(async (req) => {
   // Exact spelling wins; otherwise accept only a single case-insensitive match.
   const user = matches.find((r) => r.username === username) ?? (matches.length === 1 ? matches[0] : null);
 
+  // Đếm theo tên trong shared.users để gõ khác hoa/thường không né được giới hạn
+  const ten = user?.username ?? username;
+  const lanThu = await ghiLanThu(admin, ten, layIp(req));
+  if (lanThu.khoa) return json({ ok: false, error: LOI_KHOA }, 429);
+
   if (error || !user || user.active === false) return json({ ok: false, error: "invalid" }, 401);
 
   const inputHash = await sha256Hex(user.salt ? `${user.salt}:${password}` : password);
   if (!timingSafeEqual(inputHash.toLowerCase(), String(user.password_hash || "").toLowerCase())) {
     return json({ ok: false, error: "invalid" }, 401);
   }
+  await lanThu.xoa();
 
   if (newPassword !== undefined && newPassword !== null && newPassword !== "") {
     const np = String(newPassword);
