@@ -417,11 +417,18 @@
   // thì loại tiếp ở kỳ này (quyết định 2026-12-07). `list` = [{ ma_kh, so_hd, note }] từ import_check.
   // Sửa `p` tại chỗ (loai_tru, note, số tính lại); trả các dòng bị loại.
   function apLoaiTruKyTruoc(p, list) {
-    const key = (r) => r.ma_kh + "|" + (r.so_hd || "");
-    const m = new Map((list || []).map((x) => [key(x), x]));
+    // Dòng trống số hóa đơn thì không loại tiếp: khóa chỉ còn mã KH, sẽ kéo theo mọi hóa đơn trống số của khách đó.
+    const key = (r) => r.ma_kh + "|" + r.so_hd;
+    const m = new Map((list || []).filter((x) => x.so_hd).map((x) => [key(x), x]));
+    const trong = (list || []).filter((x) => !x.so_hd);
+    if (trong.length) {
+      const kh = [...new Set(trong.map((x) => x.ma_kh))];
+      p.warnings.push(`${trong.length} dòng kỳ trước không lên báo cáo nhưng trống số hóa đơn, không tự loại tiếp được, cần kiểm tra lại: KH `
+        + kh.slice(0, 8).join(", ") + (kh.length > 8 ? ` … (+${kh.length - 8})` : ""));
+    }
     const hit = [];
     for (const r of p.cong_no) {
-      if (r.ky !== p.ky || r.loai_tru) continue;
+      if (r.ky !== p.ky || r.loai_tru || !r.so_hd) continue;
       const x = m.get(key(r));
       if (!x) continue;
       r.loai_tru = true;
