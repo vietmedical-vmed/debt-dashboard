@@ -1062,6 +1062,19 @@ Deno.serve(async (req) => {
   if (!session) return json({ ok: false, error: "unauthorized" }, 401);
 
   const db = createClient(Deno.env.get("SUPABASE_URL") ?? "", (Deno.env.get("SERVICE_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")) ?? "");
+
+  // Token còn hạn chưa đủ: khoá tài khoản hoặc đổi quyền phải có hiệu lực ngay ở lượt gọi kế tiếp.
+  // Vai trò, BU, miền, scope lấy từ shared.users hiện tại, không lấy theo token lúc đăng nhập.
+  const { data: dbUser, error: userErr } = await db.schema("shared").from("users")
+    .select("active, role, bu, mien, scope, ho_va_ten").eq("username", session.username).maybeSingle();
+  if (userErr) return json({ ok: false, error: "server_error" }, 500);
+  if (!dbUser || dbUser.active === false) return json({ ok: false, error: "unauthorized" }, 401);
+  session.role = String(dbUser.role || "").toLowerCase();
+  session.bu = dbUser.bu ?? "";
+  session.mien = dbUser.mien ?? "";
+  session.scope = dbUser.scope ?? "";
+  session.ho_ten = dbUser.ho_va_ten || session.username;
+
   try {
     const out = await handle(db, session, String(body.action || ""), body.payload || {});
     return json({ ok: true, ...out });
