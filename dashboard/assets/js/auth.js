@@ -25,7 +25,7 @@
     invalid: "Sai tài khoản hoặc mật khẩu",
     unauthorized: "Phiên hết hạn",
     missing_credentials: "Vui lòng nhập tài khoản và mật khẩu",
-    weak_password: "Mật khẩu mới phải từ 6 ký tự trở lên",
+    weak_password: "Mật khẩu mới phải từ 8 ký tự trở lên",
     same_password: "Mật khẩu mới phải khác mật khẩu hiện tại",
     same_password_client: "Mật khẩu mới phải khác mật khẩu hiện tại",
     mismatch: "Xác nhận mật khẩu không khớp",
@@ -52,7 +52,7 @@
       if (isChange) {
         if (!username || !pw || !newPw || !confirmPw) { setError("Vui lòng nhập đầy đủ thông tin"); return; }
         if (newPw !== confirmPw) { setError(msgOf("mismatch")); return; }
-        if (newPw.length < 6) { setError(msgOf("weak_password")); return; }
+        if (newPw.length < 8) { setError(msgOf("weak_password")); return; }
         if (newPw === pw) { setError(msgOf("same_password_client")); return; }
         setBusy(true);
         try {
@@ -119,7 +119,7 @@
         }),
         isChange && h("input", {
           type: "password", value: newPw, onChange: (e) => setNewPw(e.target.value),
-          placeholder: "Mật khẩu mới (tối thiểu 6 ký tự)", style: inputStyle,
+          placeholder: "Mật khẩu mới (tối thiểu 8 ký tự)", style: inputStyle,
         }),
         isChange && h("input", {
           type: "password", value: confirmPw, onChange: (e) => setConfirmPw(e.target.value),

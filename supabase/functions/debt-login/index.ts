@@ -1,9 +1,7 @@
 // Supabase Edge Function: debt-login
 // Pattern chuẩn org (giống ccdc-login, contract-login):
-//   - Đọc shared.users, xác thực SHA-256(salt:pw) hoặc SHA-256(pw) nếu không salt.
-//     password_hash là nguồn gốc; password_bcrypt / password_hash_v2 chỉ là cache của app khác.
+//   - Mật khẩu chỉ kiểm và đặt qua shared.kiem_tra_mat_khau, shared.dat_mat_khau; hàm này không đọc hash.
 //   - Phát token = base64url(payloadJSON) + "." + base64url(HMAC-SHA256), hạn 8h, ký bằng TOKEN_SECRET.
-//   - Đổi mật khẩu: ghi salt mới + password_hash mới, xoá cache của app khác để chúng không nhận mật khẩu cũ.
 //
 // Deploy:
 //   supabase functions deploy debt-login --no-verify-jwt --project-ref nrfxymnfmjhbsgpipvkb
@@ -22,11 +20,6 @@ function json(body: unknown, status = 200) {
 
 const enc = new TextEncoder();
 
-async function sha256Hex(text: string) {
-  const buf = await crypto.subtle.digest("SHA-256", enc.encode(text));
-  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function b64url(bytes: Uint8Array) {
   const s = btoa(String.fromCharCode(...bytes));
   return s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -40,19 +33,6 @@ async function hmac(secret: string, msg: string) {
 async function signToken(payload: Record<string, unknown>, secret: string) {
   const p = b64url(enc.encode(JSON.stringify(payload)));
   return `${p}.${b64url(await hmac(secret, p))}`;
-}
-
-function randomSalt() {
-  const b = new Uint8Array(16);
-  crypto.getRandomValues(b);
-  return Array.from(b).map((x) => x.toString(16).padStart(2, "0")).join("");
-}
-
-function timingSafeEqual(a: string, b: string) {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
 }
 
 Deno.serve(async (req) => {
@@ -78,7 +58,7 @@ Deno.serve(async (req) => {
   const pattern = username.replace(/[\\%_]/g, (c) => "\\" + c);
   const { data: rows, error } = await admin
     .schema("shared").from("users")
-    .select("username, password_hash, salt, role, scope, bu, mien, ho_va_ten, active")
+    .select("username, role, scope, bu, mien, ho_va_ten, active")
     .ilike("username", pattern)
     .limit(20);
 
@@ -94,29 +74,31 @@ Deno.serve(async (req) => {
 
   if (error || !user || user.active === false) return json({ ok: false, error: "invalid" }, 401);
 
-  const inputHash = await sha256Hex(user.salt ? `${user.salt}:${password}` : password);
-  if (!timingSafeEqual(inputHash.toLowerCase(), String(user.password_hash || "").toLowerCase())) {
-    return json({ ok: false, error: "invalid" }, 401);
+  const { data: dung, error: loiKiem } = await admin.schema("shared")
+    .rpc("kiem_tra_mat_khau", { p_username: user.username, p_mat_khau: password });
+  if (loiKiem) {
+    console.error("kiem_tra_mat_khau:", loiKiem.message);
+    await lanThu.xoa(); // lỗi máy chủ, không tính là gõ sai
+    return json({ ok: false, error: "Không kiểm tra được mật khẩu, thử lại sau" }, 500);
   }
+  if (dung !== true) return json({ ok: false, error: "invalid" }, 401);
   await lanThu.xoa();
 
   if (newPassword !== undefined && newPassword !== null && newPassword !== "") {
     const np = String(newPassword);
-    if (np.length < 6) return json({ ok: false, error: "weak_password" }, 400);
+    if ([...np].length < 8) return json({ ok: false, error: "weak_password" }, 400);
     if (np === password) return json({ ok: false, error: "same_password" }, 400);
-    const salt = randomSalt();
-    const { error: upErr } = await admin
-      .schema("shared").from("users")
-      .update({
-        salt,
-        password_hash: await sha256Hex(`${salt}:${np}`),
-        password_bcrypt: null,      // cache của sale_target-login
-        password_hash_v2: null,     // cache của order-login
-        updated_at: new Date().toISOString(),
-        updated_by: user.username,
-      })
+    const { error: upErr } = await admin.schema("shared")
+      .rpc("dat_mat_khau", { p_username: user.username, p_mat_khau: np });
+    if (upErr) {
+      console.error("dat_mat_khau:", upErr.message);
+      return json({ ok: false, error: "update_failed" }, 500);
+    }
+    // Mật khẩu đã đổi xong; ghi người sửa mà lỗi thì chỉ log
+    const { error: loiGhi } = await admin.schema("shared").from("users")
+      .update({ updated_at: new Date().toISOString(), updated_by: user.username })
       .eq("username", user.username);
-    if (upErr) return json({ ok: false, error: "update_failed" }, 500);
+    if (loiGhi) console.error("updated_by:", loiGhi.message);
     return json({ ok: true, changed: true });
   }
 
