@@ -72,7 +72,12 @@ Deno.serve(async (req) => {
   const lanThu = await ghiLanThu(admin, ten, layIp(req));
   if (lanThu.khoa) return json({ ok: false, error: LOI_KHOA }, 429);
 
-  if (error || !user || user.active === false) return json({ ok: false, error: "invalid" }, 401);
+  if (error) {
+    console.error("users:", error.message);
+    await lanThu.xoa(); // lỗi máy chủ, không tính là gõ sai
+    return json({ ok: false, error: "Không kiểm tra được mật khẩu, thử lại sau" }, 500);
+  }
+  if (!user || user.active === false) return json({ ok: false, error: "invalid" }, 401);
 
   const { data: dung, error: loiKiem } = await admin.schema("shared")
     .rpc("kiem_tra_mat_khau", { p_username: user.username, p_mat_khau: password });
